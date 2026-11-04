@@ -4,8 +4,9 @@ import shutil
 from pathlib import Path
 from tempfile import mkdtemp
 
+from utils.records import write_text_atomic
 from .candidates import (
-    FUNCTIONS_PER_FILE, GHIDRA_MARKER, _atomic_write, _blocks, _identity,
+    FUNCTIONS_PER_FILE, GHIDRA_MARKER, _blocks, _identity,
     _index, _locked, _module_header, _module_prefix, _read_text, candidate_rvas, module_name, save_candidate,
 )
 from .formatting import FormattingError, format_code
@@ -63,7 +64,7 @@ def merge_sources(reader, modules=None):
                 for path in staging.glob('*.c'):
                     path.unlink()
                 for filename, text in desired.items():
-                    _atomic_write(staging / filename, text)
+                    write_text_atomic(staging / filename, text)
                 previous = directory.parent / '.previous'
                 directory.rename(previous)
                 try:

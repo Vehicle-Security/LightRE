@@ -65,7 +65,7 @@ class KnowledgeTests(unittest.TestCase):
         directory.mkdir()
         old = directory / '0x00000004.md'
         old.write_text('保留事实。')
-        with patch('recovery.knowledge._atomic_write', side_effect=OSError('write failed')):
+        with patch('recovery.knowledge.write_text_atomic', side_effect=OSError('write failed')):
             with self.assertRaises(OSError):
                 migrate_knowledge(self.reader)
         self.assertEqual(old.read_text(), '保留事实。')
@@ -134,7 +134,7 @@ class KnowledgeTests(unittest.TestCase):
 
     def test_batch_saves_once_and_reuses_memory_without_redundant_writes(self):
         save_knowledge(self.reader, 8, '保留。')
-        with patch('recovery.knowledge._atomic_write', wraps=knowledge._atomic_write) as write, \
+        with patch('recovery.knowledge.write_text_atomic', wraps=knowledge.write_text_atomic) as write, \
              patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
             updates = {12: '十二。', 4: '四。', 8: '更新。', 16: '十六。'}
             path = save_knowledge_batch(self.reader, updates)
@@ -154,7 +154,7 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(read_knowledge(self.reader, 4), '人工修改。')
         self.assertEqual(read_knowledge(self.reader, 8), '另一项。')
         before = path.read_bytes()
-        with patch('recovery.knowledge._atomic_write', side_effect=OSError('write failed')):
+        with patch('recovery.knowledge.write_text_atomic', side_effect=OSError('write failed')):
             with self.assertRaises(OSError):
                 save_knowledge_batch(self.reader, {4: '不应生效。', 16: '也不生效。'})
         self.assertEqual(path.read_bytes(), before)

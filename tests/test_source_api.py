@@ -24,6 +24,8 @@ class SourceApiTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        # 内环编译验收会启动 clang：本夹具约定零外部工具，显式关闭。
+        self.enterContext(patch.dict(os.environ, {'LIGHTRE_COMPILE_CHECK': '0'}))
         # Any accidental worker, Codex, formatter or analyzer invocation fails.
         self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('unexpected tool')))
         self.reader = self.make_reader('one', 'a' * 64)

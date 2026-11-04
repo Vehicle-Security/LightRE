@@ -15,8 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
-from recovery.candidates import _atomic_write, _blocks, _locked, _module_prefix, _read_text
-from lightre.prompt import render_prompt
+from utils.records import write_text_atomic
+from recovery.candidates import _blocks, _locked, _module_prefix, _read_text
+from utils.prompt import render_prompt
 
 _REFS = ('functions.json', 'assembly.jsonl', 'state.json', 'boundaries.json')
 
@@ -32,7 +33,7 @@ def _restore(directory, archive):
             shutil.copytree(saved, current)
     current, saved = directory / 'knowledge.md', archive / 'knowledge.md'
     if saved.exists():
-        _atomic_write(current, saved.read_text(encoding='utf-8'))
+        write_text_atomic(current, saved.read_text(encoding='utf-8'))
     else:
         current.unlink(missing_ok=True)
     for name in _REFS:
@@ -98,7 +99,7 @@ def publish_catalog(directory, data, assembly, identity):
             for name in _REFS:
                 if (directory / 'references/ghidra' / name).exists():
                     shutil.copy2(directory / 'references/ghidra' / name, archive / 'references' / name)
-            _atomic_write(marker, json.dumps({'archive': str(archive.relative_to(directory))}))
+            write_text_atomic(marker, json.dumps({'archive': str(archive.relative_to(directory))}))
         try:
             retired = {item['old_rva'] for item in changes}
             incoming = {fn['rva'] for fn in data['functions']}
@@ -113,7 +114,7 @@ def publish_catalog(directory, data, assembly, identity):
                 if text.strip() == prefix.strip():
                     path.unlink()
                 elif text != _read_text(path):
-                    _atomic_write(path, text)
+                    write_text_atomic(path, text)
             for path in (directory / 'candidates').glob('0x*.c'):
                 if int(path.stem, 16) in retired or int(path.stem, 16) not in incoming:
                     path.unlink()
@@ -130,7 +131,7 @@ def publish_catalog(directory, data, assembly, identity):
             for item in changes:
                 item['archive'] = str(archive.relative_to(directory)) if archive else None
                 mapping[item['old_rva']] = item
-            _atomic_write(mapping_path, json.dumps({'sha256': data['sha256'], 'changes': list(mapping.values())}, ensure_ascii=False, indent=2))
+            write_text_atomic(mapping_path, json.dumps({'sha256': data['sha256'], 'changes': list(mapping.values())}, ensure_ascii=False, indent=2))
             reader = WorkspaceReader(directory)
             links = {}
             for item in changes:

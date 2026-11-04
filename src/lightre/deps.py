@@ -18,7 +18,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from .paths import TOOLS_DIR
+from utils.paths import TOOLS_DIR
 
 PROFILES = {
     "runtime": {

@@ -7,6 +7,7 @@
 
 | 文档 | 内容 | 版本 |
 | --- | --- | --- |
+| [VM_PLAYBOOK.md](VM_PLAYBOOK.md) | VM 逆向总体战法（评审稿）：阶段顺序、差分三模式、稀疏 candidate、反例回流——总纲 | V0.4+ |
 | [DEOBFUSCATION.md](DEOBFUSCATION.md) | 逆向主线工具链：分支触发（fuzz/强制执行）、P-code 切片、SMT/MBA 管线、平坦化结构恢复 | V0.4-V0.6 |
 | [DIFFERENTIAL_EXECUTION.md](DIFFERENTIAL_EXECUTION.md) | ARM64 unidbg 双边差分：状态映射、候选构建 Run、比较契约 | V0.4 |
 | [SOURCE_MANAGEMENT.md](SOURCE_MANAGEMENT.md) | 源码管理与符号迁移（代码已删，规划恢复） | V0.4 |

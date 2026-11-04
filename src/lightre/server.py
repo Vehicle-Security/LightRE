@@ -72,6 +72,8 @@ def main(argv=None):
     parser.add_argument('target', type=Path, nargs='?', help='目标资料目录（也可指定 SO 或已有 workspace）')
     parser.add_argument('--prepare', action='store_true', help='自动安装并检查依赖后退出')
     parser.add_argument('--workspace', type=Path, help='指定分析结果目录，缺少时自动创建')
+    parser.add_argument('--recovery', action='store_true',
+                        help='启用批量 LLM 还原（默认关闭：还原以差分对比为准，见 V0.4 计划）')
     parser.add_argument('--host', default=os.environ.get('LIGHTRE_HOST', '0.0.0.0'))
     parser.add_argument('--port', type=int, default=int(os.environ.get('LIGHTRE_PORT', '8000')))
     args = parser.parse_args(argv)
@@ -104,8 +106,9 @@ def main(argv=None):
                 service_lock = None
                 raise RuntimeError(f'该目标的 LightRE 服务已运行：{reader.directory}') from None
             pending.reader = reader
-            pending.update(phase='recovery_starting', message='静态分析完成，正在启动或恢复 Recovery')
-            start_workflow(reader)
+            pending.update(phase='recovery_starting',
+                           message='正在启动批量 LLM 还原' if args.recovery else '批量 LLM 还原已跳过（默认关闭），直接进入 Rehost')
+            start_workflow(reader, start_recovery=args.recovery)
             pending.update(phase='recovery', message='静态分析完成，Recovery 已启动')
         except Exception as error:
             pending.error = error

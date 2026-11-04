@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 
-ACTIVE = ('starting', 'running', 'waiting_for_recovery', 'waiting_for_writer')
+ACTIVE = ('starting', 'running', 'waiting_for_writer')
 
 
 def _path(root, value):
@@ -48,7 +48,7 @@ def _process(root, directory, fallback=None):
     }
 
 
-def _run(root, report):
+def _run_summary(root, report):
     if not report.get('run'):
         return None
     try:
@@ -97,7 +97,7 @@ def progress(directory, coordinator=None):
     phase = state.get('phase') or ('repairing' if state.get('latest_round') else 'checking')
     # A new request must not briefly display the previous attempt as completed.
     starting = coordinator.get('status') in ACTIVE and state.get('run_started_at', 0) < coordinator.get('requested_at', 0)
-    if coordinator.get('status') in ('waiting_for_recovery', 'waiting_for_writer', 'starting') or starting:
+    if coordinator.get('status') in ('waiting_for_writer', 'starting') or starting:
         status, phase = coordinator['status'], 'starting'
     elif status == 'running' and task and not _writer_active(root):
         status = 'interrupted'
@@ -106,13 +106,14 @@ def progress(directory, coordinator=None):
     runs = verification.get('runs') or []
     current = verification.get('current_run')
     current_report = {'run': current} if current else runs[-1] if runs else {}
-    run = _run(root, current_report)
+    run = _run_summary(root, current_report)
     if status == 'running' and phase == 'checking' and run and run.get('phase') != 'finished':
         phase = run.get('phase') or phase
     phase_started = (run or {}).get('phase_started_at') if phase in ('preparing', 'checking_environment', 'building', 'executing', 'validating') else state.get('phase_started_at')
     result = {'status': status, 'phase': phase if status in ACTIVE else 'finished',
               'id': state.get('id'), 'round': state.get('round', 0),
               'error': error, 'can_retry': status not in ACTIVE,
+              'support': verification.get('support', state.get('support', [])),
               'phase_elapsed_seconds': max(0, int(time.time() - phase_started)) if phase_started and status == 'running' else None,
               'verification': {key: verification.get(key) for key in ('status', 'total_cases', 'current_case', 'error')},
               'completed_cases': len(runs), 'run': run, 'reply': ''}

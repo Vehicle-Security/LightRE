@@ -1,11 +1,12 @@
 """HTTP endpoints for the function browser."""
 
+from importlib.metadata import version
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from recovery import read_candidate, read_knowledge
@@ -21,7 +22,7 @@ class Feedback(BaseModel):
 
 
 def create_app(reader, *, start_worker=True, status=None):
-    app = FastAPI(title="LightRE")
+    app = FastAPI(title="LightRE", version=version('lightre'))
     app.mount('/static', StaticFiles(directory=Path(__file__).with_name('static')), name='static')
     if start_worker:
         ensure_worker(reader)
@@ -34,7 +35,8 @@ def create_app(reader, *, start_worker=True, status=None):
 
     @app.get("/", include_in_schema=False)
     def page():
-        return FileResponse(Path(__file__).with_name("index.html"))
+        page = Path(__file__).with_name("index.html").read_text(encoding='utf-8')
+        return HTMLResponse(page.replace('{{LIGHTRE_VERSION}}', app.version))
 
     @app.get('/api/status')
     def analysis_status():

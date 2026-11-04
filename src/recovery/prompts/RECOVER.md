@@ -42,6 +42,15 @@ notes 返回完整当前分析，包含用途、关键命名/类型/逻辑依据
 既有知识（待核对）：
 {{fn.knowledge}}
 
+{% if fn.trace is defined and fn.trace %}
+### 函数 {{fn.rva}}：unidbg 执行 trace
+{{fn.trace}}
+
+以 trace 为真实行为证据：入口寄存器是实际传入的参数，出口寄存器是实际返回值，
+内存访问揭示数据流，调用目标揭示依赖。结合汇编翻译为 C，比静态推断更可靠；
+trace 不覆盖所有路径，未触达的分支仍需按汇编恢复。
+{% endif %}
+
 ### 函数 {{fn.rva}}：全部 {{fn.instructions}} 条已保存汇编
 ```asm
 {{fn.assembly_text}}

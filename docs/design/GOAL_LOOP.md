@@ -82,10 +82,10 @@ round-0002/
 
 ### ✅ 已实现
 
-**rehost/workflow.py** - 单 Agent 修复循环（`run_rounds` / `_round_loop`，V0.3.5 已并入 workflow.py）：
+**rehost/workflow.py** - 单 Agent 修复循环（`run_task` / `_round_loop`，V0.3.5 已并入 workflow.py）：
 
 ```python
-def run_rounds(directory, *, task=None, description=None, max_rounds=3, ...):
+def run_task(directory, *, task=None, description=None, max_rounds=3, ...):
     # 创建或恢复任务后进入轮次循环
     while rounds < max_rounds:
         # 1. 验证（终态判定：passed / observed[缺口清零] / error）

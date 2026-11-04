@@ -269,7 +269,7 @@ def synchronize_calls(reader, renames):
     every proposed replacement against the actual new definitions. Unsupported
     syntax, macros and shadowed/ambiguous symbols never receive text replacement.
     """
-    from .candidates import _atomic_write
+    from utils.records import write_text_atomic
     report = {'updated_calls': 0, 'skipped': [], 'scope': 'direct_calls'}
     with _locked(reader):
         meta, names = _identity(reader)
@@ -334,7 +334,7 @@ def synchronize_calls(reader, renames):
         for path, text in proposed:
             original = dict(files)[path]
             if text != original:
-                _atomic_write(reader.directory / path, text)
+                write_text_atomic(reader.directory / path, text)
         report['updated_calls'] = len(expected)
         # Report unresolved old direct calls, rather than claiming full rename.
         for rva, item in previous.items():

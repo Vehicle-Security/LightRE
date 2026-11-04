@@ -82,7 +82,8 @@ class ServiceProgressTests(unittest.TestCase):
                 workflow.assert_not_called()
                 release.set()
                 self.assertTrue(app.state.analysis_finished.wait(5))
-                workflow.assert_called_once_with(reader)
+                # 默认关闭批量 LLM 还原：服务以 start_recovery=False 调用 workflow。
+                workflow.assert_called_once_with(reader, start_recovery=False)
                 self.assertTrue(client.get('/api/status').json()['ready'])
                 self.assertEqual(client.get('/api/functions').status_code, 200)
 

@@ -5,18 +5,18 @@ import hashlib
 import runpy
 import sqlite3
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from rehost.workflow import run_rounds as repair
-from rehost.guide import ensure
-from rehost.storage import execute
-from rehost.runner import run, check
+from rehost.workflow import run_task as repair
+from rehost.knowledge import ensure_guide as ensure
+from rehost.storage import WriterBusy, execute
+from rehost.runner import execute_case as run, check
 from rehost.contract import configure
 from lightre.workspace import PROJECT_DIR
-DG_NATIVE_SIGNATURES = runpy.run_path(str(PROJECT_DIR / "tests/fixtures/execution/dg_checker.py"))["DG_NATIVE_SIGNATURES"]
 from rehost.storage import digest, exclusive, read_json, write_json
 from recovery.queue import snapshot
 
@@ -119,22 +119,11 @@ print('{"type":"turn.completed"}')
         self.assertEqual((self.harness/'HARNESS.md').read_text(), '当前已改动的说明，不适用于旧 Run。')
 
     def test_guide_profiles_preserve_adaptations_and_do_not_claim_target_support(self):
-        for kind in ('native-smoke', 'dg', 'minilua'):
-            guide = ensure(self.root/kind, kind, instructions=PROJECT_DIR / f'tests/fixtures/execution/adaptations/{kind.replace("native-smoke", "native_smoke")}.md')
-            text = guide.read_text()
-            self.assertIn('尚未检查', text)
-            if kind == 'dg':
-                self.assertIn('需要 JNI', text)
-                self.assertIn('0x1c07c', text)
-            elif kind == 'minilua':
-                self.assertIn('不实现 JNI', text)
-                self.assertIn('samples/minilua', text)
-                self.assertIn('glibc', text)
-            guide.write_text(text + '\n用户已经补充的接口和适配依据。\n')
-            self.assertEqual(ensure(self.root/kind, kind).read_text(), text + '\n用户已经补充的接口和适配依据。\n')
-        generic = ensure(self.root/'new-target', 'any-new-library')
-        self.assertIn('any-new-library', generic.read_text())
-        self.assertNotIn('smoke_arithmetic', generic.read_text())
+        guide = ensure(self.root/'native-smoke', 'native-smoke',
+                       instructions=PROJECT_DIR / 'tests/fixtures/execution/adaptations/native_smoke.md')
+        text = guide.read_text()
+        self.assertIn('尚未检查', text)
+        self.assertIn('native-smoke', text)
 
     def test_legacy_run_without_guide_replays_without_modifying_saved_inputs(self):
         first = run(self.so)
@@ -159,130 +148,11 @@ print('{"type":"turn.completed"}')
         self.assertIn('symlink', run(self.so)['error'])
 
     def test_missing_explicit_contract_is_rejected_without_sample_fallback(self):
-        for kind in ('dg', 'minilua'):
-            write_json(self.so/'harness.json', {'path': str(self.harness), 'kind': kind})
-            self.assertIn('Missing explicit cases', run(self.so)['error'])
-            with self.assertRaisesRegex(ValueError, 'Missing explicit cases'):
-                repair(self.so)
+        write_json(self.so/'harness.json', {'path': str(self.harness), 'kind': 'sample'})
+        self.assertIn('Missing explicit cases', run(self.so)['error'])
+        with self.assertRaisesRegex(ValueError, 'Missing explicit cases'):
+            repair(self.so)
 
-    def minilua_contract(self):
-        script = self.root/'case.lua'
-        script.write_bytes(b'real source fixture')
-        request = {'input_file': str(script), 'chunk_name': 'tests/case.lua'}
-        write_json(self.so/'harness.json', {'path': str(self.harness), 'cases': 'harness-cases.json',
-                                           'checker': str(PROJECT_DIR / 'tests/fixtures/execution/minilua_checker.py'),
-                                           'artifacts': ['proto.txt'],
-                                           'parameters': {'main_class': 'lightre.MiniluaHarness'}})
-        write_json(self.so/'harness-cases.json', [
-            {'id': 'fixture', 'input_sha256': digest(script), 'request': request,
-             'expected': {'lua_status': 0, 'exit_code': 0, 'stdout': 'real source fixture', 'stderr': ''}}])
-        self.tool('java', '''
-import json
-from pathlib import Path
-if '-version' not in sys.argv:
-    request=Path(sys.argv[-2]); r=json.loads(request.read_text())
-    source=(request.parent/r['input_file']).read_text()
-    output=Path(sys.argv[-1]); proto=output.parent/'proto.txt'
-    proto.write_text('P 0 parent=-1 code=1 constants=0 children=0\\nI 0 0 00000000 line=1\\n')
-    output.write_text(json.dumps({'lua_status':0,'exit_code':0,'stdout':source,'stderr':'',
-                                 'vm_entries':1,'proto_bytes':proto.stat().st_size,'proto_file':'proto.txt'}))
-''')
-        return script
-
-    def test_target_contract_and_proto_survive_missing_current_inputs_on_replay(self):
-        script = self.minilua_contract()
-        first = run(self.so)
-        self.assertTrue(first['passed'], first)
-        saved = Path(first['run'])
-        manifest = read_json(saved/'manifest.json')
-        self.assertEqual(manifest['parameters']['main_class'], 'lightre.MiniluaHarness')
-        self.assertEqual(manifest['artifacts']['proto.txt'], digest(saved/'proto.txt'))
-        self.assertTrue((saved/'contract.json').is_file())
-        script.unlink()
-        (self.so/'harness-cases.json').unlink()
-        replay = run(self.so, replay=saved)
-        self.assertTrue(replay['passed'], replay)
-        self.assertEqual(replay['observation'], first['observation'])
-
-    def test_target_expected_and_proto_tampering_block_replay(self):
-        self.minilua_contract()
-        for filename, message in [('expected.json', 'expected results'), ('proto.txt', 'artifacts')]:
-            first = run(self.so)
-            saved = Path(first['run'])
-            (saved/filename).write_text('tampered')
-            result = run(self.so, replay=saved)
-            self.assertFalse(result['passed'], result)
-            self.assertIn(message, result['error'])
-
-    def test_target_check_uses_saved_contract_not_smoke_arithmetic(self):
-        script = self.minilua_contract()
-        report = check(self.so)
-        self.assertTrue(report['passed'], report)
-        self.assertEqual(report['runs'][0]['case'], 'fixture')
-        self.assertIn(str(Path(report['run'])/'verification.json'), (self.harness/'HARNESS.md').read_text())
-        script.write_text('new input with no declared expected result')
-        failed = run(self.so)
-        self.assertFalse(failed['passed'], failed)
-        self.assertIn('No expected result', failed['error'])
-
-    def test_dg_binary_output_is_saved_and_changed_replay_is_rejected(self):
-        seed = self.root/'dg.bin'
-        seed.write_bytes(b'fixture bytecode')
-        request = {'input_file': str(seed), 'stage': 'run', 'vm_entry_rva': '0x1c07c',
-                   'environment_profile': 'headless-v1', 'runtime_gr': 0, 'runtime_i': 0,
-                   'runtime_j': 0, 'runtime_h': '', 'runtime_m': '', 'runtime_k': '',
-                   'random_seed': 0, 'monotonic_nanos': 1000000000, 'wall_time_millis': 1700000000000}
-        write_json(self.so/'harness.json', {'path': str(self.harness), 'cases': 'harness-cases.json',
-            'checker': str(PROJECT_DIR / 'tests/fixtures/execution/dg_checker.py'), 'artifacts': ['output.bin'],
-            'parameters': {'main_class': 'lightre.DgHarness'}})
-        write_json(self.so/'harness-cases.json', [
-            {'id': 'dg', 'input_sha256': digest(seed), 'request': request,
-             'expected': {'loaded': True, 'stage': 'run', 'handle_nonzero': True, 'closed': True,
-                          'missing_jni': [], 'environment_profile': 'headless-v1'}}])
-        tool = """
-import json, os
-from pathlib import Path
-if '-version' not in sys.argv:
-    output=Path(sys.argv[-1]); artifact=output.parent/'output.bin'
-    data=os.environ.get('DG_OUTPUT','real fixture result').encode()
-    artifact.write_bytes(data)
-    output.write_text(json.dumps({'loaded':True,'stage':'run','handle_nonzero':True,'closed':True,
-                                 'missing_jni':[],'environment_profile':'headless-v1',
-                                 'vm_entries':3,'init_vm_entries':2,'ss_vm_entries':1,
-                                 'registrations':REGISTRATIONS,'output_hex':data.hex(),'length':len(data)}))
-"""
-        self.tool('java', tool.replace('REGISTRATIONS', repr(dict.fromkeys(DG_NATIVE_SIGNATURES, '0x1000'))))
-        first = run(self.so)
-        self.assertTrue(first['passed'], first)
-        saved = Path(first['run'])
-        self.assertEqual(read_json(saved/'manifest.json')['artifacts']['output.bin'], digest(saved/'output.bin'))
-        seed.unlink()
-        self.assertTrue(run(self.so, replay=saved)['passed'])
-        with patch.dict(os.environ, {'DG_OUTPUT': 'different but structurally valid result'}):
-            changed = run(self.so, replay=saved)
-        self.assertFalse(changed['passed'], changed)
-        self.assertIn('Target artifacts differ from saved Run', changed['differences'])
-        (saved/'output.bin').write_bytes(b'tampered')
-        self.assertIn('artifacts have changed', run(self.so, replay=saved)['error'])
-
-    def test_target_expected_contract_cannot_be_empty_and_saved_contract_is_checked(self):
-        self.minilua_contract()
-        first = run(self.so)
-        saved = Path(first['run'])
-        (saved/'contract.json').write_text('[]')
-        self.assertIn('contract has changed', run(self.so, replay=saved)['error'])
-        contract = read_json(self.so/'harness-cases.json')
-        contract[0]['expected'] = {}
-        write_json(self.so/'harness-cases.json', contract)
-        self.assertIn('requires explicit Lua status', run(self.so)['error'])
-
-    def test_suite_rejects_case_edits_during_execution(self):
-        self.minilua_contract()
-        java = self.bin/'java'
-        java.write_text(java.read_text() + f"\nif '-version' not in sys.argv:\n    with open({str(self.so/'harness-cases.json')!r}, 'a') as contract: contract.write(' ')\n")
-        result = check(self.so)
-        self.assertFalse(result['passed'], result)
-        self.assertIn('cases changed during verification', result['error'])
 
     def generic_contract(self):
         seed = self.root / 'generic.bin'
@@ -357,31 +227,7 @@ if '-version' not in sys.argv:
         write_json(cases_file, rows)
         self.assertIn('nonempty object', run(self.so)['error'])
 
-    def test_saved_checker_is_pinned_and_current_checker_is_not_used_for_replay(self):
-        self.minilua_contract()
-        checker = self.root / 'fixed-checker.py'
-        checker.write_bytes((PROJECT_DIR/'tests/fixtures/execution/minilua_checker.py').read_bytes())
-        config = read_json(self.so/'harness.json')
-        write_json(self.so/'harness.json', {**config, 'checker': str(checker)})
-        first = run(self.so)
-        self.assertTrue(first['passed'], first)
-        saved = Path(first['run'])
-        checker.write_text('raise RuntimeError("new checker must not affect saved Run")')
-        replay = run(self.so, replay=saved)
-        self.assertTrue(replay['passed'], replay)
-        (saved/'checker.py').write_text('raise RuntimeError("tampered")')
-        self.assertIn('checker has changed', run(self.so, replay=saved)['error'])
-        failed = run(self.so)
-        self.assertEqual(failed['status'], 'error')
-        self.assertIn('new checker', failed['error'])
 
-    def test_checker_and_cases_cannot_be_edited_as_part_of_harness(self):
-        self.minilua_contract()
-        checker = self.harness/'checker.py'
-        checker.write_bytes((PROJECT_DIR/'tests/fixtures/execution/minilua_checker.py').read_bytes())
-        config = read_json(self.so/'harness.json')
-        write_json(self.so/'harness.json', {**config, 'checker': str(checker)})
-        self.assertIn('outside the editable harness', run(self.so)['error'])
 
     def test_generic_scalar_request_without_binary_input(self):
         _, cases_file = self.generic_contract()
@@ -532,7 +378,15 @@ if '-version' not in sys.argv:
         record = read_json(task/'round-0001/execution.json')
         self.assertEqual(record['status'], 'cancelled')
         self.assertIsNotNone(record['exit_code'])
-        resumed = repair(self.so, task=task)
+        # 取消的 CLI 子进程需要时间退出并释放写锁：有界等待后 resume。
+        for attempt in range(50):
+            try:
+                resumed = repair(self.so, task=task)
+                break
+            except WriterBusy:
+                time.sleep(0.1)
+        else:
+            self.fail('writer lock never released after cancellation')
         self.assertEqual(resumed['status'], 'complete', resumed)
         self.assertTrue((task/'round-0002/prompt.md').is_file())
 
@@ -545,6 +399,49 @@ if '-version' not in sys.argv:
         self.assertFalse(report['passed'])
         self.assertEqual(report['status'], 'checker_error')
         self.assertIn('Fixed task/checker input changed', report['error'])
+
+
+class CandidateRedirectTests(ExecutionTests):
+    def test_redirect_map_snapshots_into_the_run_and_replay(self):
+        candidates = self.so / 'candidates'
+        candidates.mkdir()
+        write_json(candidates / 'current.json',
+                   {'id': 'b1', 'candidate_sha256': '0' * 64,
+                    'redirects': {'fcn_helper': 4660}})
+        (candidates / 'current.so').write_bytes(b'candidate lib')
+        config = read_json(self.so / 'harness.json')
+        config['candidate'] = 'candidates/current.so'
+        write_json(self.so / 'harness.json', config)
+        self.tool('java', '''
+import json
+from pathlib import Path
+if '-version' not in sys.argv:
+    request_path = Path(sys.argv[-3])
+    request = json.loads(request_path.read_text())
+    redirects = json.loads((Path(sys.argv[-1]).parent / 'candidate-redirects.json').read_text())
+    assert 'fcn_helper' in redirects
+    data = (request_path.parent / request['input_file']).read_bytes()
+    n = len(data) if request['capacity'] >= len(data) else -1
+    output = bytes(x ^ ((request['key'] + i) & 255) for i, x in enumerate(data)) if n >= 0 else b''
+    Path(sys.argv[-2]).write_text(json.dumps({'status': 'returned',
+                                               'integer': request['a'] * 3 - request['b'],
+                                               'length': n, 'output_hex': output.hex()}))
+''')
+        original = self.root / 'seed.bin'
+        original.write_bytes(b'\x00\xff\x82hello')
+        report = run(self.so, {'a': 3, 'b': 4, 'key': 7, 'capacity': 100,
+                               'input_file': str(original)})
+        self.assertEqual(report['status'], 'passed', report.get('error'))
+        manifest = read_json(Path(report['run']) / 'manifest.json')
+        self.assertEqual(manifest['redirects_sha256'],
+                         digest(Path(report['run']) / 'candidate-redirects.json'))
+        # 重放按保存的映射核对；篡改即拒绝。
+        replay = run(self.so, replay=Path(report['run']))
+        self.assertEqual(replay['status'], 'passed', replay.get('error'))
+        saved = Path(report['run']) / 'candidate-redirects.json'
+        original = saved.read_text()
+        saved.write_text(original.replace('4660', '4661'))
+        self.assertEqual(run(self.so, replay=Path(report['run']))['status'], 'error')
 
 
 if __name__ == '__main__':

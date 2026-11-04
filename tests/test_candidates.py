@@ -23,6 +23,10 @@ class CandidateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         self.reader = self.make_reader("one", "a" * 64)
+        # 内环编译验收按测试替身场景关闭：本夹具的 FakeCodex 只扮演 codex。
+        compile_check = patch.dict(os.environ, {'LIGHTRE_COMPILE_CHECK': '0'})
+        compile_check.start()
+        self.addCleanup(compile_check.stop)
         ghidra = patch("recovery.jobs.prepare_references", return_value={"status": "unavailable"})
         ghidra.start()
         self.addCleanup(ghidra.stop)

@@ -55,6 +55,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from utils.records import write_json
 from pathlib import Path
 from uuid import uuid4
 
@@ -83,11 +84,6 @@ CREATE INDEX IF NOT EXISTS runs_by_session ON runs(session_id, seq);
 '''
 
 
-def _json(path, value):
-    path = Path(path)
-    temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    temporary.replace(path)
 
 
 class AgentManager:
@@ -264,10 +260,10 @@ class AgentSession:
                 directory = manager._run_directory(self.id, run_id)
                 directory.mkdir(parents=True)
                 (directory / 'prompt.md').write_text(message, encoding='utf-8')
-                _json(directory / 'request.json', {'session_id': self.id, 'run_id': run_id,
+                write_json(directory / 'request.json', {'session_id': self.id, 'run_id': run_id,
                                                   'cwd': session['cwd'], 'options': session['options'], **request})
                 if output_schema is not None:
-                    _json(directory / 'schema.json', output_schema)
+                    write_json(directory / 'schema.json', output_schema)
                 db.execute('INSERT INTO runs(id,session_id,request,request_id,status,created_at) '
                            "VALUES (?,?,?,?,'queued',?)", (run_id, self.id, encoded, request_id, time.time()))
             manager._ensure_worker(db, self.id, pass_fds=_pass_fds)
@@ -504,7 +500,7 @@ def run_blocking(root, directory, *, cwd, prompt, timeout=600, cancelled=lambda:
         session_options['sandbox'] = os.environ['LIGHTRE_HARNESS_SANDBOX']
     session = AgentManager(root).create(cwd, persistent=False, **session_options)
     run = session.send_message(prompt, timeout=timeout, output_schema=output_schema, _pass_fds=pass_fds)
-    _json(directory / 'agent.json', {'root': str(run.manager.root),
+    write_json(directory / 'agent.json', {'root': str(run.manager.root),
                                     'session_id': session.id, 'run_id': run.id})
     try:
         deadline = time.monotonic() + timeout
@@ -516,7 +512,7 @@ def run_blocking(root, directory, *, cwd, prompt, timeout=600, cancelled=lambda:
                     state = {**json.loads(raw_path.read_text(encoding='utf-8')), **state}
                 except (OSError, ValueError):
                     pass
-            _json(directory / 'execution.json', _execution_record(state, directory))
+            write_json(directory / 'execution.json', _execution_record(state, directory))
             if state['terminal']:
                 break
             if cancelled():
@@ -568,7 +564,7 @@ def collect_blocking(directory):
             pass
     execution.update(state)
     execution = _execution_record(execution, directory)
-    _json(directory / 'execution.json', execution)
+    write_json(directory / 'execution.json', execution)
     return execution
 
 
@@ -605,6 +601,6 @@ def run_async(root, directory, *, cwd, prompt, timeout=600, **session_options):
     run = session.send_message(prompt, timeout=timeout)
 
     # Save reference for later collection
-    _json(directory / 'agent.json', {'root': str(run.manager.root),
+    write_json(directory / 'agent.json', {'root': str(run.manager.root),
                                     'session_id': session.id, 'run_id': run.id})
     return run

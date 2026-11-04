@@ -11,7 +11,7 @@ import shutil
 import types
 from pathlib import Path
 
-from .storage import digest, read_json, write_json
+from utils.records import digest, read_json, write_json
 
 
 def case_path(directory):
@@ -105,7 +105,7 @@ def artifact_path(root, name):
         raise ValueError('Artifact paths must be relative paths within the Run')
     reserved = {'harness', 'build', 'execute', 'versions', 'input.bin', 'request.json',
                 'observation.json', 'expected.json', 'manifest.json', 'verification.json',
-                'contract.json', 'checker.py'}
+                'contract.json', 'checker.py', 'candidate.so'}
     if path.parts[0] in reserved:
         raise ValueError('Artifact path conflicts with a reserved Run file')
     full = Path(root) / path

@@ -1,8 +1,6 @@
 """运行时基础设施：文件记录、harness 关联、写锁，以及带日志的子进程执行。"""
 
 import fcntl
-import hashlib
-import json
 import os
 import signal
 import subprocess
@@ -11,26 +9,12 @@ from contextlib import contextmanager, ExitStack
 from pathlib import Path
 from uuid import uuid4
 
+from utils.records import digest, read_json, write_json
 from lightre.workspace import PROJECT_DIR
 
 
 class WriterBusy(RuntimeError):
     """Another task still owns the workspace or harness writer lock."""
-
-
-def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def read_json(path):
-    return json.loads(Path(path).read_text(encoding='utf-8'))
-
-
-def write_json(path, value):
-    path = Path(path)
-    temp = path.with_name(path.name + '.tmp')
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    temp.replace(path)
 
 
 def identifier():

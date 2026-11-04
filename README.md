@@ -1,6 +1,8 @@
 # LightRE
 
-LightRE 面向 Android ARM64 SO，结合 Ghidra 静态导出、Codex Agent 和 Java/unidbg 动态运行，帮助调查目标入口、恢复候选源码并保存可复现的运行证据。
+LightRE 时一个面向 Android ARM64 SO的自动化逆向工具，能服务器部署，长时间自主探索，直到完全逆向还原代码，不需要人工干预。
+其原理是，基于Agent的unidbg自动化rehost，生成动态运行环境，再
+结合 Ghidra 静态导出、Codex Agent 和 Java/unidbg 动态运行，帮助调查目标入口、恢复候选源码并保存可复现的运行证据。
 
 当前开发版本是 **V0.3**。本版本的验收重点是统一 Agent runtime，以及从空工程生成、运行、修复和重放 unidbg harness。服务入口和主 workflow 已有实现，但仍在收敛，完整双边差分、业务等价验证和 VM 语义恢复不属于当前完成条件。
 

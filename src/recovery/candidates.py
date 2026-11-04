@@ -9,8 +9,9 @@ import shutil
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
+
+from utils.records import write_text_atomic
 from lightre.workspace import WorkspaceReader
 from .markers import begin, end, parse, comments
 
@@ -241,19 +242,6 @@ def read_candidate(reader: WorkspaceReader, rva: int) -> dict:
                 "status": ("reference" if producer == "ghidra" else "unverified") if code is not None else "missing"}
 
 
-def _atomic_write(path, text):
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                            prefix=".source-", suffix=".tmp", newline='', delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(text)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-    try:
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def save_candidate(reader: WorkspaceReader, rva: int, code: str, module="recovered") -> Path:
@@ -294,7 +282,7 @@ def save_candidate(reader: WorkspaceReader, rva: int, code: str, module="recover
             prefix = _module_prefix(text, meta)
             text = _module_header(meta) + text[len(prefix):]
             text += canonical + '\n' + end(source_id) + '\n\n'
-        _atomic_write(path, text)
+        write_text_atomic(path, text)
         _index(reader, meta, names)
         return path
 
@@ -360,6 +348,6 @@ def migrate_source_markers(reader):
         for path, original, text in pending:
             if _read_text(path) != original:
                 raise ValueError(f'迁移期间源码已修改，保留当前文件：{path}')
-            _atomic_write(path, text)
+            write_text_atomic(path, text)
         _index(reader, meta, names)
         return {'files': len(pending), 'functions': converted}

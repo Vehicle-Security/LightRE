@@ -5,9 +5,10 @@ import shutil
 import subprocess
 from xml.etree import ElementTree
 
-from lightre.paths import CLANG_FORMAT
+from utils.paths import CLANG_FORMAT
+from utils.records import write_text_atomic
 from .candidates import (
-    _atomic_write, _blocks, _identity, _index, _migration_locked, _read_text, _strip_producer,
+    _blocks, _identity, _index, _migration_locked, _read_text, _strip_producer,
 )
 from .markers import regions
 
@@ -42,7 +43,7 @@ def format_code(reader, code):
     style = reader.directory / 'source/.clang-format'
     if not style.exists():
         style.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(style, _read_text(CLANG_FORMAT))
+        write_text_atomic(style, _read_text(CLANG_FORMAT))
     try:
         prepared = _close_signature_gaps(code).lstrip('\r\n').rstrip('\r\n') + '\n'
         result = subprocess.run(
@@ -89,6 +90,6 @@ def format_sources(reader):
         for path, original, formatted in pending:
             if _read_text(path) != original:
                 raise FormattingError(f'格式化期间源码已修改，保留当前文件：{path}')
-            _atomic_write(path, formatted)
+            write_text_atomic(path, formatted)
         _index(reader, meta, names)
         return {'files': len(pending), 'functions': functions}

@@ -1,8 +1,13 @@
 # ARM64 unidbg 动态差分
 
-状态：双边差分设计，尚未实现或实测；单边 harness、固定预期检查和重放已有实现。当前按用户确定的范围只处理 ARM64，动态执行统一使用 unidbg，minilua 也走这条路径。V0.3 是真实目标差分修复闭环的总体方向；先拆出 [V0.3 最小 harness 与任务循环](../milestones/v0.3/PLAN.md)，验证简单测试 SO 的纯 native 运行与重放，并接通完整结果保存、实际检查与失败续做。用户随后授权的 DG JNI 与 minilua Android SO 单边运行已实现，实际状态见 [目标 harness](../USAGE.md#样本入口)；双边差分仍待实现。
+状态：**已实现为 V0.4 差分闭环**（`src/differential/`，权威设计见
+[Differential 模块设计](../design/DIFFERENTIAL_DESIGN.md)，实战证据见
+[V0.4 交付记录](../milestones/v0.4/DELIVERY.md)）。本文保留更长期的执行、
+用例、状态、观察与比较契约的完整设想；与当前实现的差异以设计文档为准。
 
-本文维护执行、用例、状态、观察和比较契约；当前版本的范围、拆分和验收见 [V0.3 PLAN](../milestones/v0.3/PLAN.md)。多轮调度与交接见 [Goal Loop](GOAL_LOOP.md)，harness 的目录与共享规则见 [总体架构](ARCHITECTURE.md#agent-生成与共享-unidbg-harness)。具体增量范围以对应版本 PLAN 为准，文档分工见 [文档入口](../README.md)。
+单边 harness、固定预期检查和重放自 V0.3 起已实现；双边差分（candidate 构建、
+同一 harness 双库加载、反例回流）自 V0.4 起实现。当前按用户确定的范围只处理
+ARM64，动态执行统一使用 unidbg，minilua 也走这条路径。
 
 ## 通用能力的边界
 

@@ -13,16 +13,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from lightre.workspace import RESULT_SCHEMA, WorkspaceReader, prepare_workspace
-from lightre.paths import TOOLS_DIR
+from utils.records import write_json
+from utils.paths import TOOLS_DIR
 
 SCRIPT = Path(__file__).with_name('ghidra_scripts') / 'ExportReferences.java'
 ANALYSIS_PROFILE = 'ghidra-catalog-v1'
 
 
-def _write(path, value):
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
-    temporary.replace(path)
 
 
 def find_headless():
@@ -78,7 +75,7 @@ def _export(directory, digest, configuration, force=False, *, pass_fds=()):
     project = root / 'project'
     project.mkdir(exist_ok=True)
     state = {'status': 'running', 'sha256': digest, 'identity': identity, 'log': str(root / 'headless.log')}
-    _write(state_path, state)
+    write_json(state_path, state)
     # An explicit new export imports and analyzes the original binary; complete
     # matching exports return above, without starting a tool or using Rizin.
     command = [executable, str(project), 'LightRE', '-import', str(directory / 'binary/original.so'),
@@ -99,7 +96,7 @@ def _export(directory, digest, configuration, force=False, *, pass_fds=()):
             raise RuntimeError('Ghidra 自动分析超时；旧目录保留，请增加 LIGHTRE_GHIDRA_ANALYSIS_TIMEOUT 后重试')
         state.update(status='exported', functions=len(data['functions']),
                      available=sum(fn['status'] == 'ok' for fn in data['functions']))
-        _write(state_path, state)
+        write_json(state_path, state)
         return data, output, assembly, state
     except BaseException as error:
         if process is not None:
@@ -113,7 +110,7 @@ def _export(directory, digest, configuration, force=False, *, pass_fds=()):
             except ProcessLookupError:
                 pass
         state.update(status='error', error=str(error))
-        _write(state_path, state)
+        write_json(state_path, state)
         raise
 
 
@@ -196,7 +193,7 @@ def analyze(target, workspace=None, name=None, force=False):
             output.replace(output.with_name('functions.json'))
             assembly.replace(assembly.with_name('assembly.jsonl'))
         state['status'] = 'ready'
-        _write(directory / 'references/ghidra/state.json', state)
+        write_json(directory / 'references/ghidra/state.json', state)
         prepare_source(WorkspaceReader(directory), data['functions'])
     return directory
 
@@ -244,7 +241,7 @@ def investigate_function(reader, rva, jumps=(), style='normalize', timeout=120):
     directory.mkdir(parents=True)
     plan = {'rva': rva, 'jumps': list(jumps), 'style': style, 'timeout': timeout,
             'sha256': reader.catalog()['sample']['sha256']}
-    _write(directory / 'input.json', plan)
+    write_json(directory / 'input.json', plan)
     command = [headless, str(root / 'project'), 'LightRE', '-process', 'original.so',
                '-readOnly', '-noanalysis', '-scriptPath', str(SCRIPT.parent),
                '-postScript', 'DecompileFunction.java', str(directory / 'input.json'),
@@ -271,5 +268,5 @@ def investigate_function(reader, rva, jumps=(), style='normalize', timeout=120):
         raise RuntimeError(f'定向反编译失败，详情见 {directory / "headless.log"}')
     result = json.loads(output.read_text())
     result.update(sha256=plan['sha256'], duration_seconds=round(time.monotonic() - started, 3))
-    _write(output, result)
+    write_json(output, result)
     return {**result, 'path': str(output)}

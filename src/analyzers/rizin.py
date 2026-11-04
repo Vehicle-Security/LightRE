@@ -4,7 +4,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from lightre.paths import TOOLS_DIR
+from utils.paths import TOOLS_DIR
 
 
 def find_rizin() -> str:

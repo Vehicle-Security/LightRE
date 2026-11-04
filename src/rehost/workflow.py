@@ -1,6 +1,6 @@
 """Rehost 编排：工程创建、静态检查、任务生命周期与验证轮次循环。
 
-流程：start() 为新 SO 建 harness 工程并固定契约；run_rounds() 创建/恢复任务，
+流程：start() 为新 SO 建 harness 工程并固定契约；run_task() 创建/恢复任务，
 驱动 [真实构建+运行+契约检查 → 未过则组 prompt（知识库/上轮记录）交 agent
 修改 harness → 再验证]。终态：complete / observed / error / cancelled /
 连续两次 agent 失败 / limit（轮次上限）。结果写入任务 state.json。
@@ -14,15 +14,16 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from agents import collect_blocking, run_blocking
-from lightre.paths import SOURCE_DIR
-from lightre.prompt import render_prompt
+from utils.paths import SOURCE_DIR
+from utils.prompt import render_prompt
 from lightre.workspace import PROJECT_DIR, prepare_workspace
 
 from .contract import Contract, baseline_files, case_request, cases
 from .knowledge import directory as knowledge_directory, ensure_guide, record_check, summary as knowledge_summary
-from .runner import run, source_files, target_info
-from .storage import (WriterBusy, association, digest, execute, exclusive, identifier,
-                      read_json, succeeded, write_json)
+from .runner import execute_case, source_files, target_info
+from utils.records import digest, read_json, write_json
+from .storage import (WriterBusy, association, execute, exclusive, identifier, succeeded)
+from .support import sync_support, support_updates
 
 
 WORKFLOWS = Path(__file__).parent / 'workflows/unidbg'
@@ -32,23 +33,34 @@ PROMPT = Path(__file__).parent / 'prompts/REPAIR_HARNESS.md'
 EXECUTOR = Path(__file__).parent
 
 
+def _same_workflow(saved, workflow):
+    if saved == (str(Path(workflow).resolve()) if workflow else None):
+        return True
+    # A wheel/venv upgrade moves the bundled workflow, not its durable task identity.
+    # 目录尾缀（模块/workflows/后端/WORKFLOW.md）是任务的身份，不含安装路径。
+    return bool(saved and workflow and
+                Path(saved).parts[-4:] == Path(workflow).resolve().parts[-4:])
+
+
+def _executor_files(workflow):
+    paths = [*EXECUTOR.glob('*.py'), *(EXECUTOR / 'prompts').glob('*.md')]
+    if workflow:
+        workflow = Path(workflow).resolve()
+        paths.extend(path for path in workflow.parent.rglob('*') if path.is_file())
+        # workflow 所在业务模块的 Python 代码同属执行器区（差分等复用形态）；
+        # 内置 unidbg workflow 时这与上面的 EXECUTOR glob 重合，无害。
+        paths.extend(workflow.parent.parent.glob('*.py'))
+    return paths
+
+
 # ============================================================================
 # 任务生命周期：受保护清单、校验、创建与恢复
 # ============================================================================
 
 def _protected_sections(task):
-    """读取受保护清单，返回 (任务输入, 执行器代码) 两个 SHA256 字典。
-
-    兼容旧版扁平格式：rehost 模块目录下的路径视为执行器代码。
-    """
+    """读取受保护清单 {inputs, executor}：任务输入与执行器代码两个 SHA256 字典。"""
     protected = read_json(task / 'protected.json')
-    if 'inputs' in protected:
-        return protected['inputs'], protected['executor']
-    inputs, executor = {}, {}
-    for path, sha in protected.items():
-        section = executor if path.startswith(str(EXECUTOR)) else inputs
-        section[path] = sha
-    return inputs, executor
+    return protected['inputs'], protected['executor']
 
 
 def _check_immutable(task):
@@ -71,14 +83,10 @@ def _check_inputs(task):
             raise RuntimeError(f'Fixed task/checker input changed: {filename}')
 
 
-def _accept_executor_update(task):
+def _accept_executor_update(task, workflow=None):
     """显式恢复任务时接受执行器代码升级：仅重置执行器基线，任务输入照常严格校验。"""
-    inputs, executor = _protected_sections(task)
-    executor = {filename: digest(filename) for filename in executor
-                if Path(filename).exists()}  # 重构可能删除模块文件。
-    # 旧任务可能把模块代码错存进输入区：归位到执行器区，恢复才能接受升级。
-    inputs = {filename: sha for filename, sha in inputs.items()
-              if not filename.startswith(str(EXECUTOR))}
+    inputs, _ = _protected_sections(task)
+    executor = {str(path): digest(path) for path in _executor_files(workflow)}
     write_json(task / 'protected.json', {'inputs': inputs, 'executor': executor})
 
 
@@ -112,16 +120,19 @@ def _new_task(directory, harness, parameters, description, workflow=None):
                 'invocation': 'java -cp <classes:dependencies> <main_class> SO request.json observation.json'}
     write_json(task / 'contract.json', contract)
     # Fixed task, immutable binary and executor code are baselines, not model-editable.
-    executor_paths = [*EXECUTOR.glob('*.py'), *(EXECUTOR / 'prompts').glob('*.md')]
-    if workflow:
-        executor_paths.extend(path for path in Path(workflow).parent.rglob('*') if path.is_file())
+    executor_paths = _executor_files(workflow)
     input_paths.extend([task / 'task.md', task / 'contract.json',
                         Path(contract['binary']['path']), *map(Path, baseline),
                         *verification.iterdir()])
     config = read_json(directory / 'harness.json')
     # 模块代码属于执行器区（可升级），不从关联的 protected_files 混入任务输入区。
-    input_paths.extend((directory / path).resolve() for path in config.get('protected_files', [])
-                       if not str((directory / path).resolve()).startswith(str(EXECUTOR)))
+    executor_roots = [EXECUTOR.resolve()]
+    if _same_workflow(config.get('workflow'), WORKFLOW):
+        executor_roots.append(Path(config['workflow']).parents[2].resolve())
+    for value in config.get('protected_files', []):
+        path = (directory / value).resolve()
+        if not any(path.is_relative_to(root) for root in executor_roots):
+            input_paths.append(path)
     write_json(task / 'protected.json', {
         'inputs': {str(path): digest(path) for path in input_paths},
         'executor': {str(path): digest(path) for path in executor_paths},
@@ -134,7 +145,7 @@ def _new_task(directory, harness, parameters, description, workflow=None):
     return task, state
 
 
-def run_rounds(directory, *, task=None, description=None,
+def run_task(directory, *, task=None, description=None,
                max_rounds=3, timeout=300, cancelled=lambda: False, workflow=None, bootstrap=False):
     """入口：创建或恢复任务，执行验证与 agent 轮次循环，返回最终任务状态。"""
     if (max_rounds is not None and max_rounds < 1) or timeout <= 0:
@@ -156,14 +167,16 @@ def run_rounds(directory, *, task=None, description=None,
             if task.parent != directory / 'tasks':
                 raise ValueError('Resume task must belong to this SO workspace')
             state = read_json(task / 'state.json')
-            if state.get('workflow') != (str(Path(workflow).resolve()) if workflow else None):
+            if not _same_workflow(state.get('workflow'), workflow):
                 raise ValueError('Resume with the original workflow entry point')
             contract = read_json(task / 'contract.json')
             if contract['harness'] != str(harness) or contract['parameters'] != parameters:
                 raise ValueError('Task harness association has changed')
             # A deliberate resume accepts executor upgrades; task inputs stay strict.
-            _accept_executor_update(task)
+            _accept_executor_update(task, workflow)
             _check_immutable(task)
+            if workflow:
+                state['workflow'] = str(Path(workflow).resolve())
             # The service may have exited while the Agent worker was still finishing.
             # Its writer lock has now been released; recover the durable final reply.
             previous = state.get('latest_round')
@@ -176,6 +189,7 @@ def run_rounds(directory, *, task=None, description=None,
                      run_started_at=time.time(), phase='starting', phase_started_at=time.time())
         write_json(task / 'state.json', state)
         try:
+            state['support'] = sync_support(harness, install=bool(workflow))
             _round_loop(directory, harness, task, state, max_rounds, timeout, stop, fds, workflow,
                         bootstrap, min_rounds)
         except (OSError, ValueError, RuntimeError, KeyError) as error:
@@ -200,11 +214,15 @@ def _check_harness(directory, harness, task, destination, cancelled, timeout, fd
     write_json(destination / 'verification.json', report)
     try:
         _check_inputs(task)
+        report['support'] = sync_support(harness, install=bootstrap)
         contract = read_json(task / 'contract.json')
         if target_info(directory) != contract['binary']:
             raise RuntimeError('Task target no longer matches fixed SO')
         try:
             before = source_files(harness)
+            if bootstrap and not any(name.endswith('.java') and not name.endswith('/lightre/support/ProbeJni.java')
+                                     for name in before):
+                raise ValueError('Target Java harness has not been implemented yet')
         except (OSError, ValueError) as error:
             if not bootstrap:
                 raise
@@ -219,7 +237,7 @@ def _check_harness(directory, harness, task, destination, cancelled, timeout, fd
             def on_progress(current):
                 report['current_run'] = current['run']
                 write_json(destination / 'verification.json', report)
-            current = run(directory, case['request'], timeout=timeout,
+            current = execute_case(directory, case['request'], timeout=timeout,
                           cancelled=cancelled, _lock_fds=fds, _update_guide=False,
                           on_progress=on_progress)
             report['runs'].append(current)
@@ -277,6 +295,7 @@ def _round_loop(directory, harness, task, state, max_rounds, timeout, stop, fds,
                  latest_verification=str(check / 'verification.json'))
     write_json(task / 'state.json', state)
     verification = _check_harness(directory, harness, task, check, stop, timeout, fds, bootstrap)
+    state['support'] = verification.get('support', [])
     state['latest_verification'] = str(check / 'verification.json')
     failures = 0
     rounds = 0
@@ -340,6 +359,7 @@ def _round_loop(directory, harness, task, state, max_rounds, timeout, stop, fds,
                      latest_verification=str(current / 'verification.json'))
         write_json(task / 'state.json', state)
         verification = _check_harness(directory, harness, task, current, stop, timeout, fds, bootstrap)
+        state['support'] = verification.get('support', [])
         state['latest_verification'] = str(current / 'verification.json')
         write_json(task / 'state.json', state)
         if stop():
@@ -367,8 +387,13 @@ def _round_loop(directory, harness, task, state, max_rounds, timeout, stop, fds,
 # ============================================================================
 
 def start(target, *, description=None, workspace=None, inputs=(), materials=(), cases_file=None,
-          checker=None, artifacts=(), max_rounds=None, timeout=600, cancelled=lambda: False):
-    """Each invocation creates a fresh project; resume is explicit and keeps its files."""
+          checker=None, artifacts=(), max_rounds=None, timeout=600, cancelled=lambda: False,
+          workflow=None, main_class=None, candidate=None, template_vars=None):
+    """Each invocation creates a fresh project; resume is explicit and keeps its files.
+
+    workflow/main_class/candidate/template_vars 供复用本循环的其他执行形态
+    （如差分）：换任务指令与模板目录、主类与 candidate 输入，机制不变。
+    """
     if description is not None and not description.strip():
         raise ValueError('Describe the entry/behavior to run, or request entry investigation explicitly')
     if (max_rounds is not None and max_rounds < 1) or timeout <= 0:
@@ -403,7 +428,10 @@ def start(target, *, description=None, workspace=None, inputs=(), materials=(), 
             rows = [{'id': 'entry', 'request': {}, 'input_sha256': hashlib.sha256(b'').hexdigest()}]
         base = target
     checker = Path(checker).resolve(strict=True) if checker else None
-    spec = {'parameters': {'main_class': MAIN_CLASS}, 'artifacts': list(artifacts), 'verification': mode}
+    workflow = Path(workflow).resolve() if workflow else WORKFLOW
+    templates = workflow.parent
+    spec = {'parameters': {'main_class': main_class or MAIN_CLASS},
+            'artifacts': list(artifacts), 'verification': mode}
     contract = Contract(spec, rows, checker)
     for row in rows:
         contract.prepare(row['request'], base)
@@ -420,9 +448,9 @@ def start(target, *, description=None, workspace=None, inputs=(), materials=(), 
         setup = target / 'rehost' / key
         setup.mkdir(parents=True)
         ensure_guide(harness, target.name)  # 任务与协议由 task.md 承载，说明只留通用约定。
-        shutil.copyfile(WORKFLOWS / 'pom.xml', harness / 'pom.xml')
-        # There is deliberately no Java source, target ABI, JNI stub or RVA here.
-        # ProbeJni 探针类放在 workflow 目录，agent 调查时按需复制进工程（保持空工程启动）。
+        shutil.copyfile(templates / 'pom.xml', harness / 'pom.xml')
+        # Only the generic tool helper is supplied; target entry/ABI/JNI remain unknown.
+        sync_support(harness, install=True)
         normalized_rows = []
         for row in rows:
             request = dict(row['request'])
@@ -436,10 +464,11 @@ def start(target, *, description=None, workspace=None, inputs=(), materials=(), 
                 ['readelf', *flags, binary['path']], setup, setup / 'inspection' / name,
                 timeout=30, cancelled=cancelled, pass_fds=fds))
         write_json(setup / 'inspection.json', inspection)
-        body = render_prompt(WORKFLOWS / 'TASK.md', DESCRIPTION=description,
+        body = render_prompt(templates / 'TASK.md', DESCRIPTION=description,
                              BINARY=binary['path'], SHA256=binary['sha256'],
                              INSPECTION=setup / 'inspection.json', INSPECTION_DIR=setup / 'inspection',
-                             MODE=mode, MATERIALS=''.join(f'- {path}\n' for path in materials))
+                             MODE=mode, MATERIALS=''.join(f'- {path}\n' for path in materials),
+                             **(template_vars or {}))
         (setup / 'task.md').write_text(body, encoding='utf-8')
         protected = [setup / 'task.md', setup / 'inspection.json',
                      *[path for path in (setup / 'inspection').rglob('*') if path.is_file()],
@@ -448,21 +477,23 @@ def start(target, *, description=None, workspace=None, inputs=(), materials=(), 
         if cases_file:
             protected.append(cases_file)
         config = {'path': str(harness), **spec, 'cases': str(setup / 'cases.json'),
-                  'workflow': str(WORKFLOW), 'task_description': str(setup / 'task.md'),
+                  'workflow': str(workflow), 'task_description': str(setup / 'task.md'),
                   'protected_files': [str(path) for path in protected]}
         if checker:
             config['checker'] = str(checker)
+        if candidate:
+            config['candidate'] = str(Path(candidate).resolve())
         association_file = target / 'harness.json'
         if association_file.exists():
             shutil.copyfile(association_file, setup / 'previous-association.json')
         write_json(association_file, config)
-    return run_rounds(target, description=body, workflow=WORKFLOW, bootstrap=True,
+    return run_task(target, description=body, workflow=workflow, bootstrap=True,
                       max_rounds=max_rounds, timeout=timeout, cancelled=cancelled)
 
 
 def resume(directory, task, *, max_rounds=None, timeout=600, cancelled=lambda: False):
     """Continue the same generated project and full round history after rechecking."""
-    return run_rounds(directory, task=task, workflow=WORKFLOW, bootstrap=True,
+    return run_task(directory, task=task, workflow=WORKFLOW, bootstrap=True,
                       max_rounds=max_rounds, timeout=timeout, cancelled=cancelled)
 
 
@@ -475,19 +506,21 @@ def continue_analysis(directory, *, description=None, materials=(), max_rounds=N
         tasks = []
         for path in (directory / 'tasks').glob('*/state.json'):
             state = read_json(path)
-            if state.get('mode') != 'harness' or state.get('workflow') != str(WORKFLOW):
+            if state.get('mode') != 'harness' or not _same_workflow(state.get('workflow'), WORKFLOW):
                 continue
             contract = read_json(path.parent / 'contract.json')
             if contract['harness'] == config['path']:
                 tasks.append((path.parent, state))
         if tasks:
             task, state = max(tasks, key=lambda item: item[1]['created_at'])
-            if state['status'] in ('complete', 'observed', 'cancelled') and not retry:
+            if state['status'] == 'cancelled' and not retry:
+                return state
+            if state['status'] in ('complete', 'observed') and not retry and not support_updates(directory / config['path']):
                 return state
             return resume(directory, task, max_rounds=max_rounds, timeout=timeout)
-        if config.get('workflow') == str(WORKFLOW):
+        if _same_workflow(config.get('workflow'), WORKFLOW):
             body = Path(config['task_description']).read_text(encoding='utf-8')
-            return run_rounds(directory, description=body, workflow=WORKFLOW, bootstrap=True,
+            return run_task(directory, description=body, workflow=WORKFLOW, bootstrap=True,
                               max_rounds=max_rounds, timeout=timeout)
     return start(directory, description=description, materials=materials, max_rounds=max_rounds,
                  timeout=timeout)

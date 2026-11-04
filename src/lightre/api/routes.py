@@ -28,6 +28,12 @@ def router_for(reader, *, status=None):
         response.headers['Cache-Control'] = 'no-store'
         return progress(reader.directory)
 
+    @router.get('/differential')
+    def differential_progress(response: Response):
+        from differential import status as differential_status
+        response.headers['Cache-Control'] = 'no-store'
+        return differential_status(reader.directory)
+
     @router.post('/rehost/retry', status_code=202)
     def retry_rehost():
         from lightre.main_workflow import retry_rehost

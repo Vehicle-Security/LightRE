@@ -1,6 +1,7 @@
 """Workflow orchestration with real files/child processes, without a model or emulator."""
 
 import os
+import shlex
 import sqlite3
 import sys
 import tempfile
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from rehost.runner import run
+from rehost.runner import execute_case as run
 from rehost.storage import digest, read_json, write_json
 from rehost import start, resume
 from rehost.workflow import continue_analysis
@@ -64,9 +65,9 @@ if source.exists():
     assert '上轮检查：' in prompt
     source.write_text('FIXED_ENV')
 else:
-    # No target Java implementation was copied or generated before this exec.
-    assert not list(Path('.').rglob('*.java'))
-    source.parent.mkdir(parents=True)
+    # Only the generic tool helper is supplied; no target implementation is seeded.
+    assert list(Path('.').rglob('*.java')) == [Path('src/main/java/lightre/support/ProbeJni.java')]
+    source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text('MISSING_ENV')
 guide=Path('HARNESS.md')
 guide.write_text(guide.read_text()+'\\n调查与适配记录：动态补齐具体环境，等待外部重跑。\\n')
@@ -80,7 +81,9 @@ print('{"type":"turn.completed"}')
 
     def tool(self, name, body):
         path = self.bin / name
-        path.write_text(f'#!{sys.executable}\nimport sys\n' + body)
+        script = path.with_suffix('.py')
+        script.write_text('import sys\n' + body)
+        path.write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, str(script)]) + ' "$@"\n')
         path.chmod(0o755)
 
     def start(self, **kwargs):
@@ -163,7 +166,7 @@ print('{"type":"turn.completed"}')
         self.assertEqual(len(list((self.directory / 'tasks').glob('harness-*'))), 1)
 
     def test_restart_after_association_publication_reuses_bootstrap_project(self):
-        with patch('rehost.workflow.run_rounds', side_effect=RuntimeError('process exited before task creation')):
+        with patch('rehost.workflow.run_task', side_effect=RuntimeError('process exited before task creation')):
             with self.assertRaisesRegex(RuntimeError, 'process exited'):
                 self.start()
         config = read_json(self.directory / 'harness.json')

@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from lightre.prompt import render_prompt
-from lightre.paths import PACKAGE_DIR
-from rehost.guide import ensure, record, BEGIN, END
+from utils.prompt import render_prompt
+from utils.paths import PACKAGE_DIR
+from rehost.knowledge import ensure_guide as ensure, record_check as record, BEGIN, END
 import recovery
 
 

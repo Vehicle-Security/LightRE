@@ -34,7 +34,8 @@ import signal
 import time
 
 from .codex import CodexExec, process_identity, read_events, stop_group
-from .manager import AgentManager, _json
+from utils.records import write_json
+from .manager import AgentManager
 
 
 def _execute(manager, session, row, lease_fd, stopped, pass_fds=()):
@@ -74,7 +75,7 @@ def _execute(manager, session, row, lease_fd, stopped, pass_fds=()):
                 break
 
     try:
-        _json(directory / 'execution.json', execution)
+        write_json(directory / 'execution.json', execution)
         with manager._db() as db:
             cancelled = db.execute('SELECT cancel_requested FROM runs WHERE id=?', (row['id'],)).fetchone()[0]
         if cancelled or stopped():
@@ -85,7 +86,7 @@ def _execute(manager, session, row, lease_fd, stopped, pass_fds=()):
             with manager._db() as db:
                 db.execute('UPDATE runs SET cli_pid=?,cli_identity=? WHERE id=?',
                            (process.pid, execution['process_identity'], row['id']))
-            _json(directory / 'execution.json', execution)
+            write_json(directory / 'execution.json', execution)
             while True:
                 consume()
                 code = process.poll()
@@ -116,7 +117,7 @@ def _execute(manager, session, row, lease_fd, stopped, pass_fds=()):
             consume()
         execution.update(status=status, error=error, exit_code=process.returncode if process else None,
                          thread_id=thread_id, finished_at=time.time(), duration=time.monotonic() - started)
-        _json(directory / 'execution.json', execution)
+        write_json(directory / 'execution.json', execution)
     with manager._db() as db:
         db.execute('BEGIN IMMEDIATE')
         db.execute('UPDATE runs SET status=?,error=?,exit_code=?,finished_at=? WHERE id=?',

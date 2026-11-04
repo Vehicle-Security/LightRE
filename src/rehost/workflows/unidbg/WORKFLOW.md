@@ -5,7 +5,9 @@
 本轮 workflow 目录内的 DISCOVER.md、BUILD_AND_RUN.md、ENVIRONMENT.md 是操作依据，按缺口使用，
 不是每轮机械执行的流水线。技术依赖由同目录 pom.xml 固定，API 不确定时查实际 unidbg 源码/JAR。
 
-首次只有公共 Maven 配置和说明，没有目标 Java 代码。自行调查入口、ABI、加载与初始化，
+首次提供公共 Maven 配置、说明和自动安装的通用 ProbeJni，没有目标 Java 代码。
+工具在写锁内更新已知未定制的探针并备份旧内容，目标定制副本保留；历史 Run 不被改写。
+自行调查入口、ABI、加载与初始化，
 在授权工程中实现 lightre.RehostHarness。禁止复制 examples、测试 fixture、已有 workspace/Run
 中的目标 Java harness；不能按 DG/minilua/文件名选择预先实现的运行路径。可复用有来源的分析证据，
 但必须在当前 binary 上核对。已有工程只在当前任务恢复/续轮时继续修改。
@@ -14,6 +16,9 @@
 入口与输入传递、输出、失败及日志路径。未知 JNI 必须报告完整签名和调用位置，
 不得统一返回零/null、伪造输出、绕过初始化或原生逻辑来取得“通过”。
 环境值或必要替身须注明来源与假设；缺少 APK/DEX/设备资源时写具体缺口，不假装已还原。
+调查时可使用 ENVIRONMENT.md 的 probe 模式，以确定性、类型正确且保持对象状态一致的
+替身尽量向前执行，汇总相关缺口后批量修补；每次替身均保留记录。probe 不保证覆盖全部
+路径，不算正式验证；交付前必须关闭探索兜底并按 strict 运行固定契约。
 
 只能修改指定 harness 工程，以及知识库中的经验条目（按 INDEX.md 格式追加，只写真实依据）。
 SO、用例、检查器、LightRE 代码、workflow、任务与历史 Run 只读。
@@ -24,6 +29,8 @@ SO、用例、检查器、LightRE 代码、workflow、任务与历史 Run 只读
 没有固定预期的 observe 模式只报告真实观察，不能自行发明 expected 或把运行成功写成等价验证。
 有独立预期时严格遵循固定契约；结果缺失、缺环境和原生异常不能写成成功。
 只编译、加载成功或模型声称完成都不够，必须执行任务要求的入口并使用固定输入。
+unidbg 的 JNI 异常可能停止模拟并返回 `-1`，Java 调用却未抛异常；必须结合缺口、实际
+返回值和预期到达点判定完成。失败也写出 observation 和诊断，并使 Java 进程非零退出。
 
 缺口分两类记录（终态判定依赖此区分，observation 的两个字段）：
 - `missing_environment`：OS/系统环境缺口（system-service、libc、系统属性等）。

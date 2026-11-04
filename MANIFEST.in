@@ -1,1 +1,2 @@
 recursive-include src *.md
+recursive-include tests/fixtures/probe *.java *.c

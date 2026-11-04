@@ -18,6 +18,26 @@ LightRE 面向可联网、具有 root 权限的 Ubuntu 24.04 基础容器。无�
 
 `./lightre --prepare` 会安装并检查完整依赖，输出报告后退出，不启动分析或模型任务。
 
+### 手动运行
+
+```bash
+./lightre ../target-dir                    # 标准流程：静态导出 → Rehost（唯一入口）
+./lightre ../target-dir --port 8006        # 指定端口
+./lightre ../target-dir --recovery         # 额外启用批量 LLM 还原（V0.2 行为，默认关闭）
+./lightre workspace/sample-sha             # 恢复已有 workspace 继续 Rehost
+```
+
+工作流程（2026-11-04 起）：启动后 Web UI 立即可访问（`http://<host>:<port>/`）。
+
+1. **workspace 创建与 Ghidra 导出**：后台自动完成（确定性部分，始终执行）。
+2. **Rehost**：导出完成后立即开始，与 Recovery 并行；以契约用例为验收，
+   `status=observed` 表示固定用例真实执行且环境缺口清零（应用侧替身记录在
+   `assumed_environment`）。
+3. **LLM 批量还原**：默认停止（最终还原以差分对比为准，见
+   [V0.4 计划](milestones/v0.4/PLAN.md)；首轮让 LLM 批量猜源码不产生可验证结论）。
+   Recovery 面板显示"Ghidra 导出完成 · LLM 批量还原未开始"，需要时在面板手动
+   点击"分析剩余 N 个函数"启动，或服务启动时加 `--recovery`。
+
 ## workspace
 
 服务默认使用启动时当前目录下的 `workspace/`。可通过 `--workspace` 自选输出位置，目录不存在时自动创建，已存在时继续使用；样本 Git 仓库内部不能作为 workspace，LightRE 仓库根目录也不能直接用来保存分析结果：
@@ -45,7 +65,7 @@ LightRE 面向可联网、具有 root 权限的 Ubuntu 24.04 基础容器。无�
 
 workspace 根目录的 `target.json` 保存输入目录相对位置、主 SO、依赖库和当前分析目录。每个 SO 的目录按 `<SO 文件名去掉扩展名>-<SHA-256 前缀>` 命名，前缀从 4 位开始，冲突时延长，复用时核对完整哈希。
 
-再次执行相同的目标目录命令，会复用静态结果并继续原 Recovery 队列。Rehost 等待 Recovery 释放写锁后，继续已有任务、harness 和修复轮次；已完成、已观察或已取消的 Rehost 任务保留原状态。目标 SO 内容更新时按新哈希建立独立结果；原 SO 被移除时可使用保存的副本继续当前版本。重复启动同一目标的服务会报告已有实例。
+再次执行相同的目标目录命令，会复用静态结果并继续原 Recovery 队列。Rehost 等待 Recovery 释放写锁后，继续已有任务、harness 和修复轮次；已完成、已观察的任务通常保留原状态，若通用探针存在可安全应用的更新则在同一任务中升级并重新验证；已取消的任务保持取消，显式重试才继续。目标 SO 内容更新时按新哈希建立独立结果；原 SO 被移除时可使用保存的副本继续当前版本。重复启动同一目标的服务会报告已有实例。
 
 服务也兼容直接指定 SO、已有 workspace 或 `<workspace>/<sample>-<sha>` 分析目录。旧 workspace 缺少 `target.json` 时自动打开唯一已有结果；若有多个结果，需指定其中一个分析目录。
 
@@ -64,6 +84,7 @@ workspace 根目录的 `target.json` 保存输入目录相对位置、主 SO、�
 | POST | `/api/recovery/resume` | 恢复或提交 Recovery 任务 |
 | GET | `/api/rehost` | Rehost 轮次、步骤、构建和执行结果、运行输出摘要 |
 | POST | `/api/rehost/retry` | 异步重试或重新验证，复用原 harness、固定用例和任务记录 |
+| GET | `/api/differential` | 差分状态机：rehost 门禁、candidate 构建、比对与反例回流 |
 
 函数浏览器由 `webui` 模块提供，服务挂载在 `/ui/`；浏览器内部接口包括 `/api/functions`、`/api/functions/{rva}/assembly`、`/api/functions/{rva}/candidate`、评论和任务控制接口。`POST /api/functions/{rva}/recover` 重新分析指定函数，包括已经有 LLM 候选的函数。页面读取保存结果，重新分析和评论由 Recovery 队列异步处理。
 
@@ -71,7 +92,7 @@ workspace 根目录的 `target.json` 保存输入目录相对位置、主 SO、�
 
 Recovery 处理函数候选和 Knowledge：
 
-页面“任务详情”这一行提供 Recovery、Rehost 标签，标签内显示实时进展；单击栏或标签展开，点击标签切换面板，双击栏内任意位置收起。详情默认折叠，每次只展示一个模块；支持左右方向键切换标签，在栏标题上按 Enter 或空格切换展开状态。顶部工具栏仅保留工作区信息和主题切换。Recovery 标签显示正在处理的任务与数量，空闲时显示未解决、失败或 LLM 已处理数量；完整覆盖率放在 Recovery 面板中。Rehost 运行时显示轮次与实际步骤；仅返回时显示“待等价验证”，固定用例通过后显示“待差分逆向”。差分测试逆向阶段尚未接入，这些状态均不表示整体分析完成。
+页面“任务详情”这一行提供 Recovery、Rehost 标签，标签内显示实时进展；单击栏标题或空白处切换展开／收起，点击标签展开并切换面板，双击栏内任意位置收起。收起时仍显示进展，并保留各条目的展开状态，方便再次查看。详情默认折叠，每次只展示一个模块；支持左右方向键切换标签，在栏标题上按 Enter 或空格切换展开状态。顶部工具栏仅保留工作区信息和主题切换。Recovery 标签显示正在处理的任务与数量，空闲时显示未解决、失败或 LLM 已处理数量；完整覆盖率放在 Recovery 面板中。Rehost 运行时显示轮次与实际步骤；仅返回时显示“待等价验证”，固定用例通过后显示“待差分逆向”。差分测试逆向阶段尚未接入，这些状态均不表示整体分析完成。
 
 Recovery 区域提供“暂停队列”“恢复队列”和“分析剩余 N 个函数”；每条任务都能展开查看模型活动、处理结果和失败／未解决原因，点击函数可查看源码与分析上下文。Rehost 区域展示当前修复轮次与实际步骤（模型修改、编译、unidbg 执行、结果检查），以及编译结果、进程退出码、harness 报告的 native 返回、固定用例执行数量、报错和运行输出。native 返回与独立期望验证分开显示。
 
@@ -113,7 +134,7 @@ result = run.result()
 
 ## Rehost
 
-Rehost 从空的 Java/unidbg harness 开始调查 Android ARM64 SO。它不按 DG、minilua 或其他目标名称复制模板；目标入口、ABI、初始化、依赖和环境由每个 workspace 的任务资料记录。
+Rehost 从没有目标代码的 Java/unidbg harness 开始调查 Android ARM64 SO，工程自动提供公共 Maven 配置和通用 ProbeJni。它不按 DG、minilua 或其他目标名称复制模板；目标入口、ABI、初始化、依赖和环境由每个 workspace 的任务资料记录。
 
 ```python
 from rehost import start, resume
@@ -129,7 +150,38 @@ print(state)
 
 `rehost.workflow.start()` 会创建新的 harness、保存静态检查、契约和任务，然后进入修复循环；`resume()` 只继续同一个任务。每次 Run 保存 harness 快照、输入、构建日志、执行日志、观察结果和验证报告。没有独立预期时结果只能是 `observed`，不能称为行为验证通过。
 
+通用探针安装在工程的 `src/main/java/lightre/support/ProbeJni.java`。恢复、重试和普通验证会在写锁内更新已知未定制版本，旧文件备份在 `.lightre-support-backups/`；定制副本保留并标记 `customized`，历史 Run 不变。更换安装目录或虚拟环境后，已有内置 unidbg 任务仍按原任务继续。探针用于记录更多可达缺口，probe 模式始终不能算通过；正式检查仍使用 strict。
+
+unidbg 可能在 JNI 异常后停止模拟并返回 `-1`，而 Java 调用没有抛异常。harness 应检查缺口、真实返回语义和预期到达点；失败时也保存 observation 并以非零状态退出，不能仅凭 Java 正常返回报告执行完成。
+
 当前 Rehost 后端限定为 Android ARM64 + Java/Maven/unidbg。它不承诺支持其他架构或其他执行后端。
+
+## Differential（V0.4）
+
+Rehost 到终态（observed/complete）后，主 workflow 自动接续差分：把 Recovery 的
+C 源码逐模块 clang 交叉编译成 candidate SO，与原始 SO 在同一个 unidbg harness
+里同输入运行、比对输出。设计见 [Differential 模块设计](design/DIFFERENTIAL_DESIGN.md)。
+
+- **基准**：原始 SO 在 unidbg 中的真实行为（原实现自比对），不依赖真机录制。
+- **编译反例**：Ghidra 伪代码不可编译是常态；构建失败按行归因到函数 RVA，
+  写入差分目录 `counterexamples/` 并进入函数 Knowledge，随后提交定向 Recovery
+  任务修正源码。回流有界：只回灌选中函数所在模块的反例。
+- **比对反例**：两侧输出不一致同样回流；两侧结局一致（含同 PC 崩溃）才算匹配。
+- **状态机**：`waiting_rehost → preparing → build_failed / mismatch →（Recovery 修正后）
+  matched`，全程由 `<workspace>/<sample>-<sha>-diff/differential.json` 承载，
+  `GET /api/differential` 只读查询；反例回流后等待 Recovery 空闲自动继续。
+- 差分 harness 是独立的 rehost 任务（加载双库、按 RVA 调用原函数），环境缺口
+  由它自己的修复轮次解决；结论只对当前固定函数集成立。
+
+```python
+from differential import continue_differential, status
+from lightre.workspace import WorkspaceReader
+
+reader = WorkspaceReader('/absolute/path/to/sample-sha')
+print(status(reader.directory))          # 只读：看清 rehost 是否结束、差分卡在哪
+state = continue_differential(reader)    # 单次推进；可反复调用
+print(state)
+```
 
 ## 目录职责
 

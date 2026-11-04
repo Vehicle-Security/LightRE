@@ -5,8 +5,9 @@ import shlex
 import sys
 from pathlib import Path
 
-PACKAGE_DIR = Path(__file__).resolve().parent
-SOURCE_DIR = PACKAGE_DIR.parent
+SOURCE_DIR = Path(__file__).resolve().parent.parent  # src/utils/paths.py → src/
+# Runtime resources still belong to lightre when this helper lives in utils.
+PACKAGE_DIR = SOURCE_DIR / 'lightre'
 _candidate = SOURCE_DIR.parent
 REPOSITORY_DIR = _candidate if SOURCE_DIR.name == 'src' and (_candidate / 'pyproject.toml').is_file() else None
 # Compatibility for existing workspace guards and repository-only examples.

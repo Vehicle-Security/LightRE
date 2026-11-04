@@ -8,7 +8,7 @@ from threading import RLock
 
 from markdown_it import MarkdownIt
 
-from .candidates import _atomic_write
+from utils.records import write_text_atomic
 
 MARKDOWN = MarkdownIt('commonmark')
 _MEMORY_LOCK = RLock()
@@ -160,7 +160,7 @@ def _migrate(reader, path):
     if additions:
         text = text.rstrip('\r\n') + '\n\n' + ''.join(_entry(rva, additions[rva]) for rva in sorted(additions))
         _validate(text, {**existing, **additions})
-        _atomic_write(path, text)
+        write_text_atomic(path, text)
     # Verify the committed document before removing old function files.
     lines, sections = _sections(path.read_text(encoding='utf-8'))
     for old in legacy:
@@ -219,6 +219,6 @@ def save_knowledge_batch(reader, updates):
             lines[start:end] = [entry]
         updated = ''.join(lines)
         lines, sections = _validate(updated, {**document.notes, **changes})
-        _atomic_write(path, updated)
+        write_text_atomic(path, updated)
         _remember(path, _signature(path), lines, sections)
         return path

@@ -9,8 +9,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from agents import run_blocking
-from lightre.paths import PACKAGE_DIR, PROJECT_DIR
-from lightre.prompt import render_prompt
+from utils.paths import PACKAGE_DIR, PROJECT_DIR
+from utils.prompt import render_prompt
 
 RESULT_SCHEMA = "2"
 

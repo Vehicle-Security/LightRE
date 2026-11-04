@@ -7,7 +7,8 @@
 from pathlib import Path
 
 from lightre.workspace import PROJECT_DIR
-from lightre.prompt import render_prompt
+from utils.prompt import render_prompt
+from utils.records import write_text_atomic
 
 TEMPLATE = Path(__file__).parent / 'prompts/HARNESS.md'
 SEED_DIR = Path(__file__).parent / 'knowledge'
@@ -51,9 +52,7 @@ def record_check(harness, report, verification):
     _, tail = rest.split(END)
     block = render_prompt(TEMPLATE.with_name('VERIFICATION_RESULT.md'), STATUS=report['status'],
                           PASSED=report['passed'], REPORT=Path(verification).resolve())
-    temp = path.with_name('HARNESS.md.tmp')
-    temp.write_text(start + BEGIN + block + END + tail, encoding='utf-8')
-    temp.replace(path)
+    write_text_atomic(path, start + BEGIN + block + END + tail)
 
 
 # ============================================================================

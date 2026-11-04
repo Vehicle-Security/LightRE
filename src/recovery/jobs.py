@@ -14,8 +14,9 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from lightre.prompt import render_prompt
-from lightre.paths import SOURCE_DIR, TOOLS_DIR
+from utils.prompt import render_prompt
+from utils.records import write_json
+from utils.paths import SOURCE_DIR, TOOLS_DIR
 from analyzers.ghidra import prepare_references, read_references
 from .candidates import candidate_origins, candidate_rvas, migrate_candidates, module_name, read_candidate, save_candidate
 from .source import prepare_source
@@ -49,10 +50,6 @@ class BatchFailure(RuntimeError):
         self.retryable = retryable
 
 
-def _write(path, value):
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
 
 
 def task_state(reader):
@@ -201,7 +198,18 @@ def _reference_inputs(reader, batch, current, references, knowledge):
                     item['assembly_incomplete'] = True
             except (KeyError, RuntimeError) as error:
                 item['assembly_error'] = str(error)
-        context.append(item)
+    # Trace 驱动恢复：给 LLM 真实执行证据（入口/出口寄存器、内存访问、调用目标），
+    # 比静态猜伪代码更可靠。trace 由差分 harness 采集（mode B 状态注入）。
+    # 兼容 reference 路径（rva 是整数）和 assembly_only 路径（rva 是 hex 字符串）。
+    try:
+        from differential.trace import load_trace, format_trace_for_prompt
+        trace_rva = rva if isinstance(rva, int) else int(rva, 0)
+        trace = load_trace(reader.directory, trace_rva)
+        if trace:
+            item['trace'] = format_trace_for_prompt(trace)
+    except (ImportError, ValueError, OSError, KeyError):
+        pass
+    context.append(item)
     return context
 
 
@@ -214,11 +222,11 @@ def _start_batch(reader, state, number, batch):
                      or all(fn.get('input_mode') == 'assembly' for fn in batch))
     initial = state.get("mode") == "initial" and not assembly_only
     feedback = state.get('mode') == 'comment'
-    _write(schema, _schema(batch, feedback=feedback))
+    write_json(schema, _schema(batch, feedback=feedback))
     current = {fn['rva']: read_candidate(reader, fn['rva']) for fn in batch}
     before = {rva: item['sha256'] for rva, item in current.items()}
     knowledge = {rva: read_knowledge(reader, rva) for rva in current}
-    _write(prefix.with_suffix('.before.json'), {
+    write_json(prefix.with_suffix('.before.json'), {
         str(rva): {**{key: item[key] for key in ('display_code', 'sha256', 'path')}, 'knowledge': knowledge[rva]}
         for rva, item in current.items()})
     if assembly_only:
@@ -234,7 +242,7 @@ def _start_batch(reader, state, number, batch):
                 if current[item['rva']]['sha256'] != state.get('expected_sha256') and reviewed.exists():
                     item['reviewed_snapshot'] = reviewed.read_text()
     # The exact C supplied to the model is also the immutable patch baseline.
-    _write(prefix.with_suffix('.input.json'), {
+    write_json(prefix.with_suffix('.input.json'), {
         f"{fn['rva']:#x}": item.get('code') for fn, item in zip(batch, context)})
     sample = reader.catalog()['sample']
     prompt = render_prompt(PROMPTS / ('FEEDBACK.md' if feedback else 'RECOVER.md'),
@@ -303,11 +311,8 @@ def _feedback_knowledge(item, baseline):
     return _normalize(notes)
 
 
-def _publish_batch(reader, state, running):
-    """Save every valid item, including partial output from an unsuccessful CLI."""
-    from .candidates import canonical_candidate, display_code
-    from .navigation import function_name, code_tokens
-    prefix, before = running['prefix'], running['before']
+def _read_batch_results(prefix, running):
+    """读取 Codex 结果文件；CLI 失败时保留错误并识别限流。"""
     error = running.get('failure')
     limited = False
     if running['process'].returncode:
@@ -321,6 +326,34 @@ def _publish_batch(reader, state, running):
             raise ValueError('results 必须是列表')
     except (ValueError, KeyError, TypeError, OSError) as problem:
         raise BatchFailure(error or f'Codex 输出缺失或无效：{problem}', rate_limited=limited) from problem
+    return results, error, limited
+
+
+def _apply_edits(code, item, inputs, rva):
+    """按模型的编辑指令从输入源码构造候选；任何无效编辑放弃本函数本轮发布。"""
+    if item.get('edits') is None:
+        return code, True
+    if code is not None or not isinstance(item['edits'], list):
+        return None, False
+    code = inputs.get(f'{rva:#x}')
+    if not code:
+        return None, False
+    for edit in item['edits']:
+        if (not isinstance(edit, dict) or not isinstance(edit.get('old'), str)
+                or not edit['old'] or edit['old'] not in code or not isinstance(edit.get('new'), str)):
+            return None, False
+        code = code.replace(edit['old'], edit['new'])
+    if not code or not code.strip():
+        return None, False
+    return code, True
+
+
+def _publish_batch(reader, state, running):
+    """Save every valid item, including partial output from an unsuccessful CLI."""
+    from .candidates import canonical_candidate, display_code
+    from .navigation import function_name, code_tokens
+    prefix, before = running['prefix'], running['before']
+    results, error, limited = _read_batch_results(prefix, running)
     addresses = []
     for item in results:
         try:
@@ -359,21 +392,9 @@ def _publish_batch(reader, state, running):
         except ValueError:
             continue
         reply = item['reply'].strip() if feedback else knowledge
-        code = item['code']
-        if item.get('edits') is not None:
-            if code is not None or not isinstance(item['edits'], list):
-                continue
-            code = inputs.get(f'{rva:#x}')
-            if not code:
-                continue
-            for edit in item['edits']:
-                if (not isinstance(edit, dict) or not isinstance(edit.get('old'), str)
-                        or not edit['old'] or edit['old'] not in code or not isinstance(edit.get('new'), str)):
-                    code = None
-                    break
-                code = code.replace(edit['old'], edit['new'])
-            if not code or not code.strip():
-                continue
+        code, usable = _apply_edits(item['code'], item, inputs, rva)
+        if not usable:
+            continue
         try:
             code = display_code(meta, rva, code) if code else None
             if code:
@@ -417,7 +438,7 @@ def _publish_batch(reader, state, running):
             'old_name': old_name, 'new_name': new_name,
             'diff': '\n'.join(difflib.unified_diff(old_display.splitlines(),
                         (code or old_display).splitlines(), fromfile='before.c', tofile='after.c', lineterm=''))}
-        _write(changes_path, changes)
+        write_json(changes_path, changes)
         if state.get('mode') == 'comment':
             from .feedback import record_result
             if baseline is None and current['sha256'] == before[rva]:
@@ -443,6 +464,57 @@ def _publish_batch(reader, state, running):
     missing = [fn for fn in running['batch'] if fn['rva'] not in set(state['done_rvas'])]
     if missing:
         raise BatchFailure(error or 'Codex 未返回本批全部有效函数结果', missing, limited)
+
+
+def _compile_followup(reader, state):
+    """内环编译验收（V0.4 D2）：发布过的函数立即试编译，失败者错误原文进
+    knowledge 并提交同谱系跟进批——不等差分的跨任务慢反馈。
+
+    只做一层跟进（带 parent_task 的任务不再派生），防止 ping-pong；
+    编译工具链缺席时如实跳过（LIGHTRE_COMPILE_CHECK=0 可整体关闭，供工具链
+    不可用或测试替身场景），差分构建仍会兜底发现。
+    """
+    if os.environ.get('LIGHTRE_COMPILE_CHECK', '1') == '0':
+        return
+    try:
+        from differential.candidate import check_units
+        failures = check_units(reader.directory, state['done_rvas'])
+    except (OSError, ValueError, RuntimeError) as error:
+        state['compile_check'] = {'status': 'skipped', 'error': str(error)}
+        return
+    if not failures:
+        return
+    from .queue import submit
+    notes, detail = {}, {}
+    for failure in failures:
+        previous = read_knowledge(reader, failure['rva'])
+        detail[f"{failure['rva']:#x}"] = (failure['error'] or '')[-2000:]
+        if '### 编译反例' in previous:
+            continue  # 已有未消化的编译反例记录，不重复堆积
+        excerpt = '\n'.join(line for line in (failure['error'] or '').splitlines()
+                            if 'error' in line)[:1500]
+        notes[failure['rva']] = (
+            previous + '\n\n### 编译反例\n'
+            '恢复产物未通过 clang 交叉编译（aarch64-linux-gnu，-std=gnu11）。错误原文：\n'
+            + excerpt + '\n请修正使其可编译并保持反编译语义：缺失类型自行声明，'
+            '未恢复的外部符号按导入声明 extern，不得发明二进制中不存在的外部符号。')
+    if notes:
+        save_knowledge_batch(reader, notes)
+    # 先把本任务终态落盘再提交跟进批：否则 submit 的去重会把刚完成的
+    # 任务自己当活跃同名任务返回，跟进批变成自我引用。
+    write_json(Path(state['directory']) / 'state.json', state)
+    try:
+        followup = submit(reader, [failure['rva'] for failure in failures],
+                          parent_task=state['id'])
+    except (RuntimeError, OSError, ValueError) as error:
+        # 提交失败（如 codex 不可用）不拖垮已完成的任务：反例已进 knowledge，
+        # 差分构建的慢反馈会兜底。
+        state['compile_followup_error'] = str(error)
+        return
+    state['compile_followup_id'] = followup['id']
+    state['compile_failures'] = detail
+    if state['status'] == 'complete':
+        state['status'] = 'partial'  # 谱系未完：编译反例待跟进批消化
 
 
 def _record_failed(reader, state, batch, reason):
@@ -506,7 +578,7 @@ def task_steps(reader, identifier=None, pool=None):
         state['active_batches'] = len(active)
         state['current'] = [f"{fn['rva']:#x}" for running in active.values() for fn in running['batch']]
         state['failed_count'] = len(state['failed_rvas'])
-        _write(state_path, state)
+        write_json(state_path, state)
 
     def failed(number, batch, problem):
         remaining = problem.missing if problem.missing is not None else batch
@@ -661,8 +733,10 @@ def task_steps(reader, identifier=None, pool=None):
         if state.get('renames'):
             from .navigation import synchronize_calls
             state['rename_sync'] = synchronize_calls(reader, state['renames'])
-            _write(directory / 'renames.json', state['rename_sync'])
+            write_json(directory / 'renames.json', state['rename_sync'])
         state['status'] = 'partial' if state['unresolved'] or state['failed_rvas'] else 'complete'
+        if state['done_rvas'] and not state.get('parent_task'):
+            _compile_followup(reader, state)
         if state.get('mode') == 'initial' and state.get('auto_refine') and not state.get('followup_id'):
             unresolved = sorted(int(rva, 0) for rva in state['unresolved'] if rva not in state['failed_rvas'])
             if unresolved:

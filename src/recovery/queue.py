@@ -19,10 +19,11 @@ ACTIVE = ("queued", "running")
 FINISHED = ('complete', 'partial', 'error', 'cancelled')
 
 
+from utils.records import write_json
+
+
 def write_state(path, state):
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
-    temporary.replace(path)
+    write_json(path, state)
 
 
 @contextmanager

@@ -55,17 +55,15 @@ class MainWorkflowTests(unittest.TestCase):
                 expected = 'queued' if status in ('interrupted', 'error') else status
                 self.assertEqual(read_json(Path(job['directory']) / 'state.json')['status'], expected)
 
-    def test_rehost_waits_for_recovery_and_duplicate_start_keeps_one_coordinator(self):
+    def test_rehost_runs_parallel_to_recovery_and_duplicate_start_keeps_one_coordinator(self):
         job = self.recovery_job('queued')
         with patch('lightre.main_workflow.continue_rehost', return_value={'status': 'observed'}) as rehost:
-            try:
-                first = start_workflow(self.reader)
-                second = start_workflow(self.reader)
-                self.assertEqual(first['recovery']['id'], second['recovery']['id'])
-                rehost.assert_not_called()
-            finally:
-                write_json(Path(job['directory']) / 'state.json', {**job, 'status': 'complete'})
-                state = self.wait_for_workflow()
+            first = start_workflow(self.reader)
+            second = start_workflow(self.reader)
+            self.assertEqual(first['recovery']['id'], second['recovery']['id'])
+            # Recovery 与 Rehost 并行：Recovery 仍排队时 Rehost 照常启动。
+            state = self.wait_for_workflow()
+        write_json(Path(job['directory']) / 'state.json', {**job, 'status': 'complete'})
         self.assertEqual(state['rehost']['status'], 'observed')
         rehost.assert_called_once()
         self.assertEqual(rehost.call_args.kwargs['materials'], [self.source])

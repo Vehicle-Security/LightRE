@@ -32,13 +32,17 @@ lightre <SO 或已有 workspace>
 
 | 模块 | 当前职责 |
 | --- | --- |
+| `src/utils/` | 跨模块基础设施：路径常量、Prompt 渲染、原子文件记录（零业务知识，人人可依赖）|
 | `src/lightre/` | 服务入口、REST API、workspace 读取、依赖准备和顶层 workflow |
 | `src/agents/` | Codex session/run、SQLite 状态、后台 worker、事件和最终回复 |
 | `src/analyzers/` | Ghidra Headless 导出函数、范围、汇编和参考伪代码 |
 | `src/recovery/` | 候选 C、源码模块、Knowledge、评论队列和批量恢复 |
 | `src/rehost/` | harness 指令、契约、Maven/Java 执行、Run 快照、重放和修复循环 |
+| `src/differential/` | candidate 构建、差分编排与反例回流；执行机制复用 rehost |
 | `src/webui/` | 函数目录、汇编、候选、Knowledge 和评论页面 |
 | `samples/minilua/` | 样本源码、Android 薄接口和样本自己的构建/测试脚本 |
+
+分层规则：依赖方向单向向下——`lightre`（入口/编排）→ 业务模块（agents/analyzers/recovery/rehost/differential）→ `utils`（基础设施）。业务模块不反向导入 `lightre`（workspace 是被 lightre 管理的域概念，rehost 复用它属例外并在文档记录）；differential 复用 rehost 的执行机制，不重复实现构建-运行-留证。
 
 原来的根目录脚本、多命令 CLI、`src/lightre/cli/` 和 `src/execution/` 已删除，不是当前架构的一部分。
 
@@ -80,6 +84,6 @@ Rehost 只支持 Android ARM64 SO + Java/Maven/unidbg。`Contract` 保存固定�
 
 ## 服务和 UI
 
-`lightre.api` 提供健康、workspace、workflow 和 Recovery 状态接口；`webui` 提供源码浏览和评论接口。主 workflow 当前写入 `main-workflow.json`，并启动 Recovery 与 Rehost；差分反馈和用户指导聊天尚未接通。
+`lightre.api` 提供健康、workspace、workflow、Recovery、Rehost 和差分状态接口；`webui` 提供源码浏览和评论接口。主 workflow 写入 `main-workflow.json`，启动 Recovery 与 Rehost；Rehost 到终态后在同一线程接续差分（V0.4，见 [DIFFERENTIAL_DESIGN.md](DIFFERENTIAL_DESIGN.md)）；用户指导聊天尚未接通。
 
 主服务重启后的任务恢复、Rehost 重复启动保护和 Recovery/Agent 状态统一仍属于后续整理工作，不应由文档提前宣称已经完成。

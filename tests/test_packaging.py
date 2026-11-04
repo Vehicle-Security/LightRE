@@ -11,10 +11,10 @@ import zipfile
 from pathlib import Path
 
 from analyzers.ghidra import SCRIPT
-from rehost.guide import TEMPLATE, ensure
+from rehost.knowledge import TEMPLATE, ensure_guide as ensure
 from rehost.workflow import PROMPT
-from lightre.paths import CLANG_FORMAT
-from lightre.paths import PACKAGE_DIR
+from utils.paths import CLANG_FORMAT
+from utils.paths import PACKAGE_DIR
 from rehost.workflow import WORKFLOWS
 import recovery
 import webui
@@ -41,15 +41,18 @@ class PackagingTests(unittest.TestCase):
             # and inherited PYTHONPATH. These checks must use the installed wheel.
             checks = outside / 'checks'
             checks.mkdir()
-            for name in ('test_packaging.py', 'test_prompts.py', 'test_recovery_skills.py'):
+            for name in ('test_packaging.py', 'test_prompts.py', 'test_recovery_skills.py',
+                         'test_probe_jni.py', 'test_probe_native.py', 'test_probe_upgrade.py',
+                         'test_rehost.py'):
                 shutil.copyfile(Path(__file__).with_name(name), checks / name)
+            shutil.copytree(Path(__file__).parent / 'fixtures/probe', checks / 'fixtures/probe')
             script = '''
 import sys
 import unittest
 from importlib.metadata import distribution
 from pathlib import Path
 import lightre, recovery, rehost, webui
-from lightre.paths import SOURCE_DIR, REPOSITORY_DIR
+from utils.paths import SOURCE_DIR, REPOSITORY_DIR
 from recovery.jobs import PROMPTS
 from recovery.skills import SKILLS
 prefix = Path(sys.prefix).resolve()

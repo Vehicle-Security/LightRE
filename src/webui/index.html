@@ -44,6 +44,8 @@ header{flex-shrink:0;background:var(--chrome)}
 .sample{min-width:160px;flex:0 1 320px}
 .eyebrow{font-size:8px;letter-spacing:1.5px;color:var(--muted);margin-bottom:2px}
 .sample-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:550}
+.sample-eyebrow{display:flex;align-items:baseline;gap:8px;min-width:0}
+.sample-path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9px;letter-spacing:0;color:var(--muted);font-weight:400}
 .workflow-tabs{display:flex;align-items:center;gap:4px;min-width:0}
 .workflow-step{display:inline-flex;align-items:center;gap:7px;min-width:0;max-width:300px;padding:4px 9px;border:1px solid transparent;border-radius:4px;background:none;text-align:left;color:var(--muted)}
 .workflow-step:hover{background:var(--hover)}
@@ -238,7 +240,7 @@ footer{height:22px;flex-shrink:0;display:flex;align-items:center;justify-content
   .columns .name-label{display:none}
   .function .addr{grid-column:1;grid-row:1}.function .lines{grid-column:2;grid-row:1}
   .function .name{grid-column:1 / -1;grid-row:2}
-  .brand{font-size:18px}.version{display:none}.sample-name{font-size:12px}
+  .brand{font-size:18px}.version{display:none}.sample-name{font-size:12px}.sample-path{display:none}
   .eyebrow{letter-spacing:.5px;font-size:8px}.toolbar-button{padding:5px;font-size:10px}
   .header-actions{gap:5px}
   h1{font-size:14px}.function-meta{gap:4px 8px}.pager{flex-wrap:wrap}.function-header{align-items:flex-start}
@@ -249,8 +251,8 @@ footer{height:22px;flex-shrink:0;display:flex;align-items:center;justify-content
 <body>
 <header>
  <div class="topbar-main">
-  <div class="brand">Light<span>RE</span><span class="version">0.2</span></div>
-  <div class="sample"><div class="eyebrow">WORKSPACE</div><div id="sample-name" class="sample-name">正在打开工作区…</div></div>
+  <div class="brand">Light<span>RE</span><span class="version">{{LIGHTRE_VERSION}}</span></div>
+  <div class="sample"><div class="eyebrow sample-eyebrow">WORKSPACE<span id="sample-path" class="sample-path" title=""></span></div><div id="sample-name" class="sample-name">正在打开工作区…</div></div>
   <div class="header-actions">
     <button id="theme-toggle" class="toolbar-button theme-toggle" aria-label="切换浅色或深色模式">
       <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
@@ -260,7 +262,7 @@ footer{height:22px;flex-shrink:0;display:flex;align-items:center;justify-content
 </div>
 </header>
 <details id="task-queue" class="task-queue">
-  <summary title="单击展开，双击收起；Enter 或空格切换展开状态">
+  <summary title="单击展开或收起，双击收起；Enter 或空格也可切换">
     <span id="queue-summary">任务详情</span>
     <div class="workflow-tabs" role="tablist" aria-label="任务类型">
       <button id="step-recovery" class="workflow-step" type="button" role="tab" aria-controls="recovery-task" aria-selected="true"><strong>Recovery</strong><span id="step-recovery-status" role="status" aria-live="polite">正在读取…</span></button>
@@ -381,7 +383,7 @@ let functionStatuses = {}, activeRvas = new Set(), queuedRvas = new Set(), listS
 const statusLabels = {failed:'CLI 执行失败，尚无模型结果；可继续重试', llm:'LLM 已处理，有候选，未经执行验证', unresolved:'有分析记录，尚未解决；可展开分析上下文',
   running:'LLM 正在处理', queued:'已有排队任务', ghidra:'仅有 Ghidra 初稿，等待 LLM 处理', pending:'待处理，尚无源码', unknown:'正在读取处理状态'};
 const statusSymbols = {failed:'!', llm:'✓', unresolved:'?', running:'◌', queued:'↥', ghidra:'G', pending:'·', unknown:'·'};
-const rehostLabels = {waiting_for_recovery: 'Rehost 等待 Recovery', running: 'Rehost 正在生成和运行 harness',
+const rehostLabels = {running: 'Rehost 正在生成和运行 harness',
   complete: 'Rehost 本轮验证完成', observed: 'Rehost 已记录运行观察（未经等价验证）',
   limit: 'Rehost 本轮达到限制', limited: 'Rehost 本轮达到限制', cancelled: 'Rehost 已取消', error: 'Rehost 执行失败',
   starting: 'Rehost 正在准备', waiting_for_writer: 'Rehost 等待工作区写入任务结束',
@@ -869,9 +871,21 @@ function setTaskEvidence(id, text) {
 }
 
 function renderRehost(task) {
-  $('rehost-task').hidden = !serviceState.ready || !task || workflowFocus === 'recovery';
-  if (!task) return;
-  const busy = ['starting','running','waiting_for_recovery','waiting_for_writer'].includes(task.status);
+  // 准备期（Ghidra 导出等）面板同样可见：它是 Rehost 流水线的前段，日志直接可看。
+  $('rehost-task').hidden = workflowFocus === 'recovery';
+  if (!serviceState.ready || !task) {
+    $('rehost-status').textContent = serviceState.error ? '准备失败' : '准备工作区（Rehost 前段）';
+    $('rehost-status').dataset.state = serviceState.error ? 'error' : 'running';
+    $('rehost-activity').textContent = serviceState.message || '';
+    $('rehost-checks').replaceChildren();
+    $('rehost-entry').hidden = true; $('rehost-result').textContent = '';
+    $('rehost-error').textContent = serviceState.error || ''; $('rehost-error').hidden = !serviceState.error;
+    setTaskEvidence('rehost-output', serviceState.log_tail ? `静态导出日志（尾部）\n${serviceState.log_tail}` : '');
+    setTaskEvidence('rehost-observation', ''); setTaskEvidence('rehost-reply', '');
+    $('retry-rehost').hidden = true;
+    return;
+  }
+  const busy = ['starting','running','waiting_for_writer'].includes(task.status);
   $('rehost-status').textContent = task.status === 'observed' ? '已返回（观察模式）' : (rehostLabels[task.status] || task.status).replace(/^Rehost\s*/, '');
   $('rehost-status').dataset.state = task.status;
   const retry = $('retry-rehost');
@@ -880,7 +894,6 @@ function renderRehost(task) {
   retry.textContent = retryingRehost ? '正在提交…' : ['complete','observed'].includes(task.status) ? '重新验证' : task.status === 'not_started' ? '启动 Rehost' : '重试 Rehost';
   retry.title = '复用已有 harness、固定用例和轮次记录，重新构建、运行并检查；失败时继续修复';
   $('rehost-activity').textContent = ['starting','running'].includes(task.status) ? rehostActivity(task) :
-    task.status === 'waiting_for_recovery' ? '等待 Recovery 完成排队任务后运行' :
     task.status === 'waiting_for_writer' ? '等待其他任务释放工作区写锁' : task.id ? `任务 ${task.id} · 已执行 ${task.round || 0} 轮修复` : '';
   const run = task.run, checks = document.createDocumentFragment();
   const check = (text, error = false) => {
@@ -962,25 +975,30 @@ function renderServiceProgress() {
   const remaining = recovery ? Math.max(0, recovery.total - recovery.candidates) : 0;
   const issues = [recovery?.unresolved ? `未解决 ${recovery.unresolved}` : '',
     recovery?.failed ? `执行失败 ${recovery.failed}` : ''].filter(Boolean).join(' · ');
-  $('step-recovery-status').textContent = !data.ready ? data.error ? '准备失败' : '准备工作区' : current ?
+  const recoverySkipped = data.workflow?.recovery?.status === 'skipped' && !jobs.length && !current;
+  $('step-recovery-status').textContent = !data.ready ? data.error ? '准备失败' : '准备工作区' : recoverySkipped ?
+    'Ghidra 导出完成 · LLM 批量还原未开始' : current ?
     `${recoveryTaskName(current).replace('Recovery / ','')} · ${current.processed || 0}/${current.total}` :
     recovery?.paused ? '队列已暂停' : interrupted ? '队列已中断' : queued.length ? `等待 ${queued.length} 项任务` :
     issues || (jobs.some(job => job.status === 'error') ? '任务执行失败' : remaining ? `待处理 ${remaining} 个函数` :
     recovery ? `LLM 已处理 ${recovery.candidates}/${recovery.total}` : '读取任务中…');
-  $('step-recovery').dataset.state = data.error ? 'error' : current ? 'running' :
-    interrupted || recovery?.failed || jobs.some(job => job.status === 'error') ? 'error' : 'idle';
+  $('step-recovery').dataset.state = data.error ? 'error' : recoverySkipped ? 'idle' : current ? 'running' :
+    interrupted || (!recoverySkipped && (recovery?.failed || jobs.some(job => job.status === 'error'))) ? 'error' : 'idle';
   $('step-recovery').title = current ? [recoveryTaskName(current), recoveryTaskDetail(current), current.activity?.label, current.activity?.detail].filter(Boolean).join('\n') :
-    data.error || (!data.ready ? data.message : '') || [recovery ? `LLM 已处理 ${recovery.candidates}/${recovery.total} 个函数，候选仍需运行验证` : '',
+    data.error || (!data.ready ? data.message : '') || [recoverySkipped ? 'Ghidra 导出始终自动执行；LLM 批量还原默认停止（还原以差分对比为准，见 V0.4），可在下方手动启动或服务加 --recovery' : recovery ? `LLM 已处理 ${recovery.candidates}/${recovery.total} 个函数，候选仍需运行验证` : '',
       issues, remaining ? `待处理 ${remaining} 个函数` : '', '查看函数分析、修改建议和未解决原因'].filter(Boolean).join('\n');
   const shortPhase = {starting:'准备中', checking:'检查中', preparing:'准备输入', checking_environment:'检查环境',
     repairing:'LLM 修复中', building:'编译中', executing:'运行中', validating:'验证中'};
-  $('step-rehost-status').textContent = !data.ready ? '等待工作区' : rehostRunning ?
+  // 准备期（Ghidra 导出等）是 Rehost 流水线的前段：显示真实阶段而非"等待"。
+  const prepLabel = {starting:'启动中', waiting:'取启动锁', exploring:'探索目标 SO', static_analysis:'静态导出中'};
+  $('step-rehost-status').textContent = !data.ready ? (data.error ? '准备失败' :
+    prepLabel[data.phase] || '准备中') : rehostRunning ?
     [rehost.round ? `第 ${rehost.round} 轮` : '', shortPhase[rehost.phase] || '运行中'].filter(Boolean).join(' · ') :
     rehost?.status === 'observed' ? '已返回 · 待等价验证' : rehost?.status === 'complete' ? '验证通过 · 待差分逆向' :
     (rehostLabels[rehost?.status] || '尚未启动').replace(/^Rehost\s*/, '');
-  $('step-rehost').dataset.state = rehostRunning ? 'running' : ['error','interrupted','limit','limited'].includes(rehost?.status) ? 'error' : 'idle';
-  $('step-rehost').disabled = !data.ready;
-  $('step-rehost').title = [rehost ? rehostLabels[rehost.status] : '查看运行验证', rehostRunning ? rehostActivity(rehost) : '',
+  $('step-rehost').dataset.state = rehostRunning || (!data.ready && !data.error) ? 'running' : ['error','interrupted','limit','limited'].includes(rehost?.status) ? 'error' : 'idle';
+  $('step-rehost').disabled = false;
+  $('step-rehost').title = [!data.ready ? (data.message || prepLabel[data.phase] || '正在准备分析') : rehost ? rehostLabels[rehost.status] : '查看运行验证', rehostRunning ? rehostActivity(rehost) : '',
     ['observed','complete'].includes(rehost?.status) ? '整体分析尚未完成；差分测试逆向阶段尚未接入' : '', rehost?.error].filter(Boolean).join('\n');
   if (!data.ready) $('recovery-status').textContent = data.error || data.message || '正在准备工作区';
   renderWorkflowPanels();
@@ -998,6 +1016,7 @@ async function refreshStatus() {
     } else if (!workspaceReady) {
       const label = serviceState.error || serviceState.message || '正在准备分析';
       $('sample-name').textContent = serviceState.directory?.split('/').pop() || '正在准备工作区…';
+      $('sample-path').textContent = serviceState.directory || ''; $('sample-path').title = serviceState.directory || '';
       $('recovery-status').textContent = serviceState.status === 'error' ? '分析启动失败' : '静态分析完成后自动启动 Recovery';
       $('list-summary').textContent = label;
       const placeholder = document.createElement('div');
@@ -1305,6 +1324,7 @@ async function refreshFunctions() {
     const data = await getJSON('/api/functions'); functions = data.functions;
     const sample = data.sample; sampleState = sample.state;
     $('sample-name').textContent = sample.name; $('sample-name').title = sample.source_path;
+    $('sample-path').textContent = sample.workspace; $('sample-path').title = sample.directory;
     document.title = `${sample.name} · LightRE`;
     $('workspace').textContent = sample.directory; $('workspace').title = sample.directory;
     renderFunctionCount();
@@ -1350,8 +1370,7 @@ for (const name of ['recovery','rehost']) {
 const taskBar = $('task-queue').querySelector(':scope > summary');
 taskBar.addEventListener('click', event => {
   event.preventDefault();
-  // Pointer clicks expand; keyboard activation retains the usual toggle.
-  if (event.detail <= 1) $('task-queue').open = event.detail === 0 ? !$('task-queue').open : true;
+  if (event.detail <= 1) $('task-queue').open = !$('task-queue').open;
 });
 taskBar.addEventListener('dblclick', event => {
   event.preventDefault();

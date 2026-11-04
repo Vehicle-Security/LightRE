@@ -13,7 +13,8 @@ from analyzers.ghidra import analyze
 from lightre.workspace import WorkspaceReader, prepare_workspace, find_target, arm64_libraries, explore_directory
 from recovery.jobs import start_task
 from recovery.queue import resume as resume_recovery, snapshot
-from rehost.storage import WriterBusy, read_json, write_json
+from utils.records import read_json, write_json
+from rehost.storage import WriterBusy
 from rehost.workflow import continue_analysis as continue_rehost
 
 
@@ -104,8 +105,14 @@ def prepare_analysis(target, *, workspace=None, on_progress=None):
         return _finish_analysis(directory, on_progress)
 
 
-def start_workflow(reader, rvas=None, *, workers=None, input_mode='reference', start_rehost_task=True):
-    """Keep one coordinator and resume durable Recovery and Rehost tasks."""
+def start_workflow(reader, rvas=None, *, workers=None, input_mode='reference',
+                   start_rehost_task=True, start_recovery=True):
+    """Keep one coordinator and resume durable Recovery and Rehost tasks.
+
+    Recovery（批量 LLM 还原）默认关闭：最终还原以差分对比为准（V0.4），
+    首轮直接交给 LLM 批量猜源码不产生可验证结论。显式 start_recovery=True
+    （CLI --recovery）时恢复 V0.2 行为。
+    """
     path = reader.directory / 'main-workflow.json'
     lock = (reader.directory / '.workflow.lock').open('a+')
     try:
@@ -115,13 +122,23 @@ def start_workflow(reader, rvas=None, *, workers=None, input_mode='reference', s
         return read_json(path) if path.exists() else {'status': 'starting'}
     try:
         state = read_json(path) if path.exists() else {'recovery': None, 'rehost': None}
-        resume_recovery(reader, retry_errors=True)
-        jobs = [job for job in snapshot(reader) if job.get('mode') == 'initial'
-                and job.get('input_mode', 'reference') == input_mode]
-        if rvas is None and jobs:
-            state['recovery'] = max(jobs, key=lambda job: job['created_at'])
+        if start_recovery:
+            resume_recovery(reader, retry_errors=True)
+            jobs = [job for job in snapshot(reader) if job.get('mode') == 'initial'
+                    and job.get('input_mode', 'reference') == input_mode]
+            if rvas is None and jobs:
+                state['recovery'] = max(jobs, key=lambda job: job['created_at'])
+            else:
+                state['recovery'] = start_task(reader, rvas, workers=workers, input_mode=input_mode)
         else:
-            state['recovery'] = start_task(reader, rvas, workers=workers, input_mode=input_mode)
+            # LLM 批量还原默认停止：仅当存在活跃任务（如手动启动）时照常显示，
+            # 历史任务状态留在 tasks/ 目录，不在主状态里冒充"进行中/已部分完成"。
+            active = [job for job in snapshot(reader) if job['status'] in ('queued', 'running')]
+            if active:
+                state['recovery'] = max(active, key=lambda job: job['created_at'])
+            else:
+                state['recovery'] = {'status': 'skipped',
+                                     'reason': '批量 LLM 还原默认关闭；还原以差分对比为准（V0.4）'}
         state['status'] = 'running'
         write_json(path, state)
         if not start_rehost_task:
@@ -135,6 +152,30 @@ def start_workflow(reader, rvas=None, *, workers=None, input_mode='reference', s
         raise
 
 
+def _chain_differential(reader, state, path, *, attempts=48, interval=30):
+    """rehost 终态后推进差分；反例回流 Recovery 期间保持 waiting_recovery 轮询。
+
+    差分与业务 harness 各持各的锁，这里只做单线程接续，不与 rehost 并发。
+    """
+    from differential import continue_differential
+    rehost = state.get('rehost') or {}
+    if rehost.get('status') not in ('observed', 'complete'):
+        state['differential'] = {'status': 'waiting_rehost',
+                                 'reason': f'业务 rehost 状态为 {rehost.get("status")}，差分等待其完成'}
+        write_json(path, state)
+        return state
+    for attempt in range(attempts):
+        state['differential'] = continue_differential(reader)
+        write_json(path, state)
+        if state['differential'].get('status') != 'waiting_recovery':
+            return state
+        time.sleep(interval)
+    state['differential'] = {**state['differential'],
+                             'reason': '等待 Recovery 空闲超时；恢复服务或手动调用 continue_differential 继续'}
+    write_json(path, state)
+    return state
+
+
 def retry_rehost(reader):
     """Retry only Rehost, retaining its harness, contract and round history."""
     path = reader.directory / 'main-workflow.json'
@@ -146,7 +187,7 @@ def retry_rehost(reader):
         return {'status': 'accepted'}
     except BlockingIOError:
         lock.close()
-        raise WriterBusy('Rehost 已在执行或等待 Recovery，无需重复提交') from None
+        raise WriterBusy('Rehost 已在执行，无需重复提交') from None
     except BaseException:
         lock.close()
         raise
@@ -160,12 +201,8 @@ def _launch_rehost(reader, state, path, lock, *, retry=False):
     def run():
         try:
             while True:
-                # Recovery and Rehost share one SO writer lock.
-                if any(job['status'] in ('queued', 'running') for job in snapshot(reader)):
-                    state['rehost'] = {'status': 'waiting_for_recovery', 'requested_at': requested_at}
-                    write_json(path, state)
-                    time.sleep(0.5)
-                    continue
+                # Recovery 与 Rehost 并行：两者各自持锁（rehost 的 WriterBusy 重试兜底），
+                # Rehost 不再等待 Recovery 队列清空。
                 try:
                     manifest = reader.directory.parent / 'target.json'
                     materials = []
@@ -185,6 +222,8 @@ def _launch_rehost(reader, state, path, lock, *, retry=False):
                     state['rehost'] = {'status': 'waiting_for_writer', 'requested_at': requested_at}
                     write_json(path, state)
                     time.sleep(0.5)
+            # Rehost 终态后接差分（V0.4）：反例回流 Recovery 时轮询其空闲再推进。
+            _chain_differential(reader, state, path)
         except Exception as error:
             state['rehost'] = {'status': 'error', 'error': str(error)}
         finally:
