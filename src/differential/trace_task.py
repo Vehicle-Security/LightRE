@@ -5,6 +5,7 @@
 """
 
 import time
+import shutil
 from pathlib import Path
 
 from agents import run_blocking
@@ -15,6 +16,7 @@ from utils.records import read_json, write_json
 from .trace import save_trace, TRACE_FIELDS
 
 WORKFLOWS = Path(__file__).parent / 'workflows/trace'
+TRACE_RECORDER_SOURCE = WORKFLOWS / 'src/lightre/support/TraceRecorder.java'
 
 
 def collect(directory, rvas, *, harness=None, timeout=900, cancelled=lambda: False):
@@ -26,9 +28,13 @@ def collect(directory, rvas, *, harness=None, timeout=900, cancelled=lambda: Fal
         diff = directory.parent / (directory.name + '-diff')
         assoc = read_json(diff / 'harness.json') if (diff / 'harness.json').exists() else {}
         harness = assoc.get('path', diff / 'harness')
+    recorder = task / 'TraceRecorder.java'
+    if TRACE_RECORDER_SOURCE.is_file():
+        shutil.copyfile(TRACE_RECORDER_SOURCE, recorder)
     prompt = (WORKFLOWS / 'WORKFLOW.md').read_text(encoding='utf-8') + render_prompt(
         WORKFLOWS / 'TASK.md', RVAS=''.join(f'- {rva:#x}\n' for rva in rvas),
-        BINARY=directory / 'binary/original.so', HARNESS=harness, TASK_DIR=task)
+        BINARY=directory / 'binary/original.so', HARNESS=harness, TASK_DIR=task,
+        TRACE_RECORDER=recorder)
     (task / 'prompt.md').write_text(prompt, encoding='utf-8')
     result = {'task': task.name, 'at': time.time(), 'collected': 0, 'rejected': 0}
     try:

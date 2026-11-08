@@ -198,18 +198,22 @@ def _reference_inputs(reader, batch, current, references, knowledge):
                     item['assembly_incomplete'] = True
             except (KeyError, RuntimeError) as error:
                 item['assembly_error'] = str(error)
-    # Trace 驱动恢复：给 LLM 真实执行证据（入口/出口寄存器、内存访问、调用目标），
-    # 比静态猜伪代码更可靠。trace 由差分 harness 采集（mode B 状态注入）。
-    # 兼容 reference 路径（rva 是整数）和 assembly_only 路径（rva 是 hex 字符串）。
-    try:
-        from differential.trace import load_trace, format_trace_for_prompt
-        trace_rva = rva if isinstance(rva, int) else int(rva, 0)
-        trace = load_trace(reader.directory, trace_rva)
-        if trace:
-            item['trace'] = format_trace_for_prompt(trace)
-    except (ImportError, ValueError, OSError, KeyError):
-        pass
-    context.append(item)
+        # Trace 驱动恢复：给 LLM 真实执行证据（入口/出口寄存器、内存访问、调用目标），
+        # 比静态猜伪代码更可靠。trace 由差分 harness 采集（mode B 状态注入）。
+        # 兼容 reference 路径（rva 是整数）和 assembly_only 路径（rva 是 hex 字符串）。
+        try:
+            from differential.trace import load_trace, format_trace_for_prompt
+            trace_rva = rva if isinstance(rva, int) else int(rva, 0)
+            trace = load_trace(reader.directory, trace_rva)
+            if trace:
+                item['trace'] = format_trace_for_prompt(trace)
+        except (ImportError, ValueError, OSError, KeyError):
+            pass
+        # Keep one context object per input function.  This must stay inside
+        # the loop: zip(batch, context) is the durable request/result
+        # contract, and appending only the last item silently paired one
+        # function's C with another function's RVA.
+        context.append(item)
     return context
 
 

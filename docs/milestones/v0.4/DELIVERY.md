@@ -2,6 +2,18 @@
 
 按项目规则：开发测试不算正式验收，正式验收由用户执行；本页只记录可复核证据。
 
+## 范围修订（2026-11-07）
+
+V0.4 的验收对象改为 **DG 有界垂直切片**：固定函数、固定输入、固定运行环境，
+验证恢复→编译→双边差分→反例留证/定向回流的闭环。整份 minilua 的候选覆盖率、
+全函数差分通过率、完整 VM 语义和人可读业务源码不再作为本版硬指标；这些工作分
+拆到后续 handler、切片、求解和结构恢复阶段。新的范围和验收表见
+[V0.4 PLAN](PLAN.md)。
+
+本范围修订不把现有缺口改写成通过：DG 当前材料仍显示固定差分切片 2 matched +
+1 mismatch，dispatch 结构为 4 表 / 47 handler 入口且有 6 个 unresolved，D6
+尚缺有证据的 `decrypt/probe.json`。这些状态会在新的隔离回归目录中复核并保留。
+
 ## 差分闭环首轮实战（2026-11-04，DG 真实工作区）
 
 环境：`/tmp/dg-workspace/libdC6BDAE49562F-d65f`（rehost 任务
@@ -58,3 +70,28 @@
 | D4 | candidate manifest `redirects`（UND→original RVA）+ runner 快照 `candidate-redirects.json`（哈希入 manifest，重放篡改拒绝，单测 `CandidateRedirectTests`）；hook 协议进差分 TASK.md |
 | D5 | 快速通道 DG 实测 4 表 / 47 handler（`dispatch/tables.json`）；agent 层 `dispatch_task.resolve`：候选声明必须过工具重解码核验（`validate_candidate`），单测含越界拒绝 |
 | D6 | `decrypt_task.probe` + workflows/decrypt：结论 schema 校验、证据非空强制；无证据结论被拒（单测） |
+
+## 范围修订后的 DG 复现实验（2026-11-07）
+
+实验快照：`../lightre-deliveries/v0.4-scope-20261107/`。实验使用固定的 DG
+candidate、固定输入和固定 unidbg 环境；原始 JSON、源码清单和运行日志均保留在该
+目录，仓库内不复制 benchmark 或实验产物。
+
+| 检查项 | 实际结果 | 证据 |
+| --- | --- | --- |
+| candidate 构建 | 成功；3/3 选定 RVA 进入 candidate，编译失败 0 | `audit-checks.json` 的 `real_dg_build` |
+| 原实现字节码回归 | 4/4 `observed`，全部 exit 0，`missing_environment=[]`，输出 SHA256 与基线一致 | `live-regression.json` 的 `bytecode` |
+| 固定差分切片 | 2 matched（`0x76e0`、`0x76f4`），1 mismatch（`0x7720`） | `live-regression.json` 的 `differential` |
+| checker 审计 | 不同返回值、缓冲区、crash、错误 RVA 和缺失观察均拒绝 | `audit-checks.json` 的 `checker` |
+| 增量替换 | 真实重定向构建成功，UND 依赖和数据符号保留在 manifest | `audit-checks.json` 的 `real_redirect_build` |
+| 自动闭环审计 | build failure/mismatch 只接续 1 次；等待 Recovery 会丢失 failure signature；重复 mismatch 会重复提交 | `audit-checks.json` 的 `chain_*`、`breaker_across_wait`、`repeated_mismatch` |
+| 相关单测 | 285 项通过，6 项按环境条件跳过 | `unit-tests.log` |
+
+`0x7720` 的 mismatch 已保留两侧观察：原实现于 `pc_rva=0x7768` 崩溃、8 条指令，
+candidate 于 `pc_rva=0x1062c` 崩溃、21 条指令；它没有被标成通过。该切片因此达到
+“2 个 matched 且 mismatch 有证据”的部分标准，但尚未完成 V0.4：D6 仍缺少有证据的
+`decrypt/probe.json`，自动闭环接续/熔断审计仍有缺口，`0x7720` 也尚未修复。
+
+本轮不声称完整还原 minilua、完整 dispatcher 或 DG 全部 handler。dispatch 的历史
+材料仍显示 4 表 / 47 handler 入口及 6 个 unresolved；它只能作为结构证据，不能替代
+完整语义恢复。

@@ -16,6 +16,13 @@ SAMPLE = {
     'memory_accesses': [{'kind': 'write', 'addr': '0x1234', 'size': 8, 'value': '0x5678'},
                         {'kind': 'read', 'addr': '0x5678', 'size': 4, 'value': '0x9abc'}],
     'call_targets': [{'rva': '0x76e0', 'args': ['0x1234'], 'return': '0x0'}],
+    'jumps': [{'sequence': 0, 'pc': '0x7100001c20', 'pc_rva': '0x1c20',
+               'size': 4, 'mnemonic': 'br', 'op_str': 'x17',
+               'target_kind': 'indirect', 'target': '0x7100001234',
+               'target_rva': '0x1234', 'taken': True,
+               'registers': {'x17': '0x7100001234'}, 'bytes': '11021fd6'}],
+    'jump_trace_complete': True,
+    'dropped_jumps': 0,
     'instructions_executed': 41,
     'crash': None,
 }
@@ -50,6 +57,8 @@ class TraceTests(unittest.TestCase):
         self.assertIn('出口寄存器', text)
         self.assertIn('调用目标', text)
         self.assertIn('内存访问', text)
+        self.assertIn('控制转移', text)
+        self.assertIn('0x1234', text)
         self.assertIn('执行指令数', text)
 
     def test_format_crash(self):
@@ -57,6 +66,11 @@ class TraceTests(unittest.TestCase):
         text = format_trace_for_prompt(crashed)
         self.assertIn('崩溃', text)
         self.assertNotIn('出口寄存器', text)
+
+    def test_malformed_jump_rejected(self):
+        bad = {**SAMPLE, 'jumps': [{'pc': '0x1'}]}
+        with self.assertRaises(ValueError):
+            save_trace(self.root, 0x7720, bad)
 
 
 class TraceTaskTests(unittest.TestCase):

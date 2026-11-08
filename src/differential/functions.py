@@ -7,7 +7,33 @@ from recovery.markers import comments, decode
 
 BEGIN = '@lightre.begin'
 END = '@lightre.end'
-SIGNATURE = re.compile(r'\b([A-Za-z_]\w*)\s*\(')
+SIGNATURE = re.compile(r'^\s*(?:static\s+|inline\s+|__inline__\s+)*'
+                       r'(?:const\s+)?(?:unsigned\s+|signed\s+)?(?:struct\s+|enum\s+|union\s+)?'
+                       r'[\w\*\s]+?\s+(\w+)\s*\(', re.MULTILINE)
+_SKIP = re.compile(r'^\s*(typedef|extern|#|/[/*]|\s*$)', re.MULTILINE)
+_FN_SIG = re.compile(r'^\s*(?:(?:\w+)[\s\*]+)+(\w+)\s*\(', re.MULTILINE)
+_KEYWORDS = frozenset({'if', 'while', 'for', 'switch', 'return', '__attribute__',
+                       'struct', 'union', 'enum', 'typedef', 'extern', 'sizeof'})
+_CONTROL = frozenset({'return', 'if', 'while', 'for', 'switch', 'else', 'do',
+                      'case', 'goto', 'break', 'continue'})
+
+
+def _function_name(body):
+    """从块正文提取函数名：跳过 typedef/extern/注释和控制流语句，只认带类型前缀的
+    定义行（type ... name(）。类型前缀用 \\w+ 至少一个，兼容 Ghidra 占位类型
+    （undefined8 等）和 C11 说明符（_Noreturn）；要求至少一个前缀确保不把
+    无类型前缀的调用语句（name(args)）误当函数定义。"""
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(('typedef', 'extern ', '#', '//', '/*', '*')):
+            continue
+        first = stripped.split(None, 1)[0]
+        if first in _CONTROL:
+            continue
+        m = _FN_SIG.match(line)
+        if m and m.group(1) not in _KEYWORDS:
+            return m.group(1)
+    return None
 
 MIN_INSTRUCTIONS = 5
 MAX_INSTRUCTIONS = 60
@@ -57,12 +83,13 @@ def module_functions(directory):
             meta = decode(comment.split(BEGIN, 1)[1])
             closing = next((first for first, _, value in spans[index + 1:] if END in value), None)
             body_end = closing if closing is not None else len(text)
-            signature = SIGNATURE.search(text[end:body_end])
+            body = text[end:body_end]
+            symbol = _function_name(body)
             found.append({'rvas': [int(value, 16) for value in meta['origins']],
-                          'symbol': signature.group(1) if signature else None,
+                          'symbol': symbol,
                           'id': meta['id'],
                           'line': text.count('\n', 0, end) + 1,
-                          'text': text[end:body_end]})
+                          'text': body})
             total_end = next((last for _, last, value in spans[index + 1:] if END in value),
                              len(text))
             blocks.append((start, total_end))

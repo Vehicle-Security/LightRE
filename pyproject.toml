@@ -32,7 +32,7 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-"*" = ["*.md", "**/*.md"]
+"*" = ["*.md", "**/*.md", "*.java", "**/*.java"]
 lightre = ["resources/*"]
 analyzers = ["ghidra_scripts/*.java"]
 rehost = ["workflows/unidbg/*.xml", "workflows/unidbg/src/**/*.java", "knowledge/*.md"]

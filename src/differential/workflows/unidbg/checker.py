@@ -6,6 +6,7 @@ checker 不检查的能力都不算差分结论。
 """
 
 import hashlib
+import json
 from pathlib import Path
 
 
@@ -62,6 +63,46 @@ def _executed(side):
     return []
 
 
+def _request(root):
+    """Read the immutable request snapshot when validating a real Run."""
+    try:
+        value = json.loads((Path(root) / 'request.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _semantic_differences(rva, original, candidate):
+    """Recompute observable equality; never trust the harness ``match`` bit."""
+    differences = []
+    for name, side in (('original', original), ('candidate', candidate)):
+        differences.extend(f'{rva} {name}: {item}' for item in _executed(side))
+    if not isinstance(original, dict) or not isinstance(candidate, dict):
+        return differences
+    original_crash = original.get('crash')
+    candidate_crash = candidate.get('crash')
+    if original_crash or candidate_crash:
+        if not (isinstance(original_crash, str) and original_crash
+                and isinstance(candidate_crash, str) and candidate_crash):
+            differences.append(f'{rva}: one side crashed and the other returned')
+        elif original_crash != candidate_crash:
+            differences.append(f'{rva}: crash observations differ')
+        return differences
+    observed = False
+    for field in ('return', 'buffers'):
+        present = field in original or field in candidate
+        if not present:
+            continue
+        observed = True
+        if field not in original or field not in candidate:
+            differences.append(f'{rva}: {field} missing on one side')
+        elif original[field] != candidate[field]:
+            differences.append(f'{rva}: {field} differs')
+    if not observed:
+        differences.append(f'{rva}: no comparable return, buffer, or crash observation')
+    return differences
+
+
 def validate(observation, run_root):
     if not isinstance(observation, dict):
         return ['Observation must be a JSON object']
@@ -69,14 +110,33 @@ def validate(observation, run_root):
     rows = observation.get('differential')
     if not isinstance(rows, list) or not rows:
         return ['Observation must contain a nonempty differential list']
+    request = _request(run_root)
+    if request is not None and len(rows) != 1:
+        differences.append('Observation must contain exactly one row for the saved request')
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get('rva'), str):
             differences.append('Each differential row requires a string rva')
             continue
-        for side in ('original', 'candidate'):
-            differences.extend(f'{row["rva"]} {side}: {item}' for item in _executed(row.get(side)))
-        if row.get('match') is not True:
-            differences.append(f'{row["rva"]}: original and candidate differ')
+        rva = row['rva']
+        # ``match`` is only a consistency claim from the harness.  It is never
+        # sufficient to establish equality (the semantic checks below do that),
+        # but an explicit false claim must still fail validation so stale or
+        # contradictory observations cannot be published as a pass.
+        if 'match' in row and row.get('match') is not True:
+            differences.append(f'{rva}: original and candidate differ')
+        if request is not None:
+            expected_rva = request.get('rva')
+            if isinstance(expected_rva, str):
+                try:
+                    if int(rva, 0) != int(expected_rva, 0):
+                        differences.append(f'{rva}: row RVA differs from the saved request')
+                except ValueError:
+                    differences.append(f'{rva}: invalid hexadecimal RVA')
+            else:
+                differences.append('Saved request has no valid rva')
+            if 'args' in request and row.get('args') != request['args']:
+                differences.append(f'{rva}: row arguments differ from the saved request')
+        differences.extend(_semantic_differences(rva, row.get('original'), row.get('candidate')))
     gaps = observation.get('missing_environment')
     if gaps != []:
         differences.append('Environment gaps remain; fix the harness before comparing')

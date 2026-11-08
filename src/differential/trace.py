@@ -14,6 +14,7 @@ from utils.records import read_json, write_json
 
 TRACE_FIELDS = ('rva', 'entry_registers', 'exit_registers', 'memory_accesses',
                 'call_targets', 'instructions_executed', 'crash')
+JUMP_FIELDS = ('jumps', 'jump_trace_complete')
 
 
 def trace_path(directory, rva):
@@ -30,6 +31,24 @@ def save_trace(directory, rva, trace):
         raise ValueError('entry_registers 必须是寄存器字典')
     if not isinstance(trace['memory_accesses'], list):
         raise ValueError('memory_accesses 必须是列表')
+    # Older saved traces remain readable, but new collectors must publish an
+    # ordered jump stream and an explicit completeness bit.  Keep the legacy
+    # shape accepted for migration and unit-test fixtures.
+    if 'jumps' in trace and not isinstance(trace['jumps'], list):
+        raise ValueError('jumps 必须是列表')
+    if 'dropped_jumps' in trace and (type(trace['dropped_jumps']) is not int
+                                     or trace['dropped_jumps'] < 0):
+        raise ValueError('dropped_jumps 必须是非负整数')
+    if trace.get('jump_trace_complete') is True and 'jumps' not in trace:
+        raise ValueError('jump_trace_complete=true 时必须包含 jumps')
+    if trace.get('jump_trace_complete') is True and trace.get('dropped_jumps', 0) != 0:
+        raise ValueError('完整跳转 trace 不能包含 dropped_jumps')
+    for jump in trace.get('jumps', []):
+        if not isinstance(jump, dict):
+            raise ValueError('每个 jump 必须是对象')
+        for field in ('pc', 'mnemonic', 'target_kind'):
+            if field not in jump:
+                raise ValueError(f'jump 缺少字段：{field}')
     path = trace_path(directory, rva)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_json(path, trace)
@@ -48,8 +67,8 @@ def format_trace_for_prompt(trace):
     """把 trace 格式化成 prompt 友好的文本块。
 
     给 LLM 的是"这个函数实际做了什么"的证据：入口寄存器、出口寄存器、
-    内存访问、调用目标、执行指令数。不是逐指令 trace（太长），而是
-    I/O 级摘要——足够让模型从"猜语义"变成"翻译行为"。
+    内存访问、调用目标、控制转移和执行指令数。跳转流只保留控制转移指令，
+    不展开所有普通指令，既能定位 dispatch 路径，又避免把无关指令填满上下文。
     """
     lines = []
     rva = trace.get('rva', '?')
@@ -89,6 +108,21 @@ def format_trace_for_prompt(trace):
             lines.append(f'  {kind} {addr} (size={size}){f" = {value}" if value else ""}')
         if len(mem) > 8:
             lines.append(f'  … 共 {len(mem)} 次')
+    jumps = trace.get('jumps', [])
+    if jumps:
+        status = '完整' if trace.get('jump_trace_complete') else '可能截断'
+        lines.append(f'控制转移（{len(jumps)} 次，{status}）：')
+        for jump in jumps[:24]:
+            pc = jump.get('pc_rva', jump.get('pc', '?'))
+            target = jump.get('target_rva', jump.get('target', '?'))
+            kind = jump.get('target_kind', '?')
+            taken = jump.get('taken')
+            suffix = '' if taken is None else f' taken={str(taken).lower()}'
+            lines.append(f'  {pc}: {jump.get("mnemonic", "?")} -> {target} ({kind}){suffix}')
+        if len(jumps) > 24:
+            lines.append(f'  … 共 {len(jumps)} 次')
+    elif trace.get('jump_trace_complete') is False:
+        lines.append('控制转移：采集器未能提供跳转事件（trace 不完整）')
     crash = trace.get('crash')
     if crash:
         lines.append(f'崩溃：{crash}')
