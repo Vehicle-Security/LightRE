@@ -68,6 +68,26 @@ class MainWorkflowTests(unittest.TestCase):
         rehost.assert_called_once()
         self.assertEqual(rehost.call_args.kwargs['materials'], [self.source])
 
+    def test_differential_continues_after_counterexample_until_a_final_state(self):
+        from lightre.main_workflow import _chain_differential
+        path = self.reader.directory / 'main-workflow.json'
+        state = {'rehost': {'status': 'observed'}}
+        # 反例回流（build_failed/mismatch）后要等 Recovery 修完再重建比对，不能就此停下。
+        sequence = [{'status': 'build_failed'}, {'status': 'waiting_recovery'},
+                    {'status': 'mismatch'}, {'status': 'waiting_recovery'}, {'status': 'matched'}]
+        with patch('differential.continue_differential', side_effect=sequence) as advance:
+            result = _chain_differential(self.reader, state, path, interval=0)
+        self.assertEqual(advance.call_count, 5)
+        self.assertEqual(result['differential']['status'], 'matched')
+        self.assertEqual(read_json(path)['differential']['status'], 'matched')
+        for final in ('stalled', 'error', 'waiting_rehost'):
+            with self.subTest(final=final), \
+                    patch('differential.continue_differential',
+                          side_effect=[{'status': 'mismatch'}, {'status': final}]) as advance:
+                result = _chain_differential(self.reader, dict(state), path, interval=0)
+                self.assertEqual(advance.call_count, 2)
+                self.assertEqual(result['differential']['status'], final)
+
 
 if __name__ == '__main__':
     unittest.main()

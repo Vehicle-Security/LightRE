@@ -67,6 +67,16 @@ class TraceTests(unittest.TestCase):
         self.assertIn('崩溃', text)
         self.assertNotIn('出口寄存器', text)
 
+    def test_register_truncation_keeps_argument_registers_in_numeric_order(self):
+        registers = {f'x{index}': hex(index) for index in range(31)}
+        registers.update(sp='0x7fff0000', pc='0x1000')
+        text = format_trace_for_prompt({**SAMPLE, 'entry_registers': registers})
+        line = next(line for line in text.splitlines() if line.startswith('入口寄存器'))
+        shown = [item.split('=')[0] for item in line.split('：', 1)[1].split(', ')[:-1]]
+        # 字典序会是 x0, x1, x10…x19；参数寄存器 x2–x7 必须保留且按编号排列。
+        self.assertEqual(shown, [f'x{index}' for index in range(12)])
+        self.assertTrue(line.endswith('… 共 33 个'))
+
     def test_malformed_jump_rejected(self):
         bad = {**SAMPLE, 'jumps': [{'pc': '0x1'}]}
         with self.assertRaises(ValueError):
