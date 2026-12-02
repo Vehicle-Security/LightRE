@@ -244,6 +244,36 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(render('adr x8, 0x00100100'), '4 adr x8,0x00100100')
         self.assertEqual(render('blr x8'), '4 blr x8')
 
+    def test_assembly_mode_includes_saved_execution_trace(self):
+        from recovery.queue import submit
+        from differential.trace import save_trace
+        with sqlite3.connect(self.reader.database) as conn:
+            conn.execute("UPDATE functions SET instructions=1,ranges='[[4,8]]'")
+            conn.execute("INSERT INTO assembly VALUES (4,0,4,'c0035fd6','ret')")
+        save_trace(self.reader.directory, 4, {
+            'rva': '0x4', 'entry_registers': {'x0': '0x11'}, 'exit_registers': {'x0': '0x22'},
+            'memory_accesses': [], 'call_targets': [], 'instructions_executed': 1, 'crash': None})
+
+        class FakeCodex:
+            returncode = 0
+            def __init__(process, command, **kwargs):
+                process.output = Path(command[command.index('-o') + 1])
+            def poll(process):
+                process.output.write_text(json.dumps({'results': [
+                    {'rva': '0x4', 'code': 'long test(long value) { return value; }',
+                     'notes': '按汇编与 trace 整理，未经差分验证。'}]}))
+                return 0
+
+        with patch('recovery.queue._ensure_worker'), patch('recovery.queue.shutil.which', return_value='/fake/codex'):
+            job = submit(self.reader, input_mode='assembly')
+        with patch('recovery.jobs.subprocess.Popen', FakeCodex), patch('recovery.jobs.signal.signal'):
+            run_task(self.reader, job['id'])
+        prompt = (Path(job['directory']) / 'batch-0000.prompt.md').read_text()
+        # 自主循环只走 assembly 模式：trace 必须在这里也送达模型。
+        self.assertIn('函数 0x4：unidbg 执行 trace', prompt)
+        self.assertIn('入口寄存器：x0=0x11', prompt)
+        self.assertIn('出口寄存器：x0=0x22', prompt)
+
     def test_oversized_prompt_keeps_complete_input_without_calling_model_or_retrying(self):
         from recovery.queue import submit
         with sqlite3.connect(self.reader.database) as conn:

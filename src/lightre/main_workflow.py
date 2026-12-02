@@ -152,9 +152,15 @@ def start_workflow(reader, rvas=None, *, workers=None, input_mode='reference',
         raise
 
 
-def _chain_differential(reader, state, path, *, attempts=48, interval=30):
-    """rehost 终态后推进差分；反例回流 Recovery 期间保持 waiting_recovery 轮询。
+DIFFERENTIAL_PENDING = ('waiting_recovery', 'build_failed', 'mismatch')
 
+
+def _chain_differential(reader, state, path, *, attempts=48, interval=30):
+    """rehost 终态后推进差分；反例回流 Recovery 后继续轮询，修复完成即重建比对。
+
+    build_failed/mismatch 表示反例已提交 Recovery，不是终点：下一次推进会先
+    等 Recovery 空闲（waiting_recovery），再用修复后的源码重建 candidate。
+    matched/stalled/error 才停止；重复反例由差分自身的签名熔断收敛为 stalled。
     差分与业务 harness 各持各的锁，这里只做单线程接续，不与 rehost 并发。
     """
     from differential import continue_differential
@@ -167,7 +173,7 @@ def _chain_differential(reader, state, path, *, attempts=48, interval=30):
     for attempt in range(attempts):
         state['differential'] = continue_differential(reader)
         write_json(path, state)
-        if state['differential'].get('status') != 'waiting_recovery':
+        if state['differential'].get('status') not in DIFFERENTIAL_PENDING:
             return state
         time.sleep(interval)
     state['differential'] = {**state['differential'],
