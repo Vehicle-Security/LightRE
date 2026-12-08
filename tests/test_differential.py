@@ -349,6 +349,95 @@ class DifferentialFlowTests(unittest.TestCase):
         self.assertEqual(state['status'], 'matched')
         self.assertEqual(state['candidate']['failures'], 0)
 
+    def rejected(self, row, differences):
+        """checker 拒绝的运行：harness 可能自报 match=true，以 checker 为准。"""
+        return {'passed': False, 'run': 'runs/r1',
+                'runs': [{'case': 'fn-0x7720', 'status': 'mismatch', 'passed': False,
+                          'differences': differences,
+                          'observation': {'missing_environment': [],
+                                          'differential': [{'rva': '0x7720', 'match': True, **row}]}}]}
+
+    def test_checker_rejection_overrides_harness_match_claim(self):
+        self.rehost_terminal()
+        self.diff_harness()
+        report = self.rejected({'original': {'return': 1, 'instructions': 5},
+                                'candidate': {'return': 2, 'instructions': 4}},
+                               ['0x7720: return differs'])
+        with patch('differential.workflow.build_candidate', return_value=self.built('b5')), \
+                patch('differential.workflow.verify_harness', return_value=report), self.feed():
+            state = differential.continue_differential(self.reader)
+        # 修复前：自报 match=true 让真实差异落进 error，既不回流也不修 harness。
+        self.assertEqual(state['status'], 'mismatch')
+        self.assertEqual(self.jobs[0]['rvas'], [0x7720])
+        row = read_json(state['counterexample'])['rows'][0]
+        self.assertIn('0x7720: return differs', row['checker_differences'])
+
+    def test_checker_rejection_without_semantic_difference_goes_to_harness_repair(self):
+        self.rehost_terminal()
+        self.diff_harness()
+        report = self.rejected({'original': {'return': 1, 'instructions': 5},
+                                'candidate': {'return': 1, 'instructions': 4}},
+                               ['Observed candidate_sha256 differs from the Run candidate'])
+        with patch('differential.workflow.build_candidate', return_value=self.built('b6')), \
+                patch('differential.workflow.verify_harness', return_value=report), \
+                patch('differential.workflow._latest_task', return_value=self.root / 'task'), \
+                patch('rehost.workflow.resume', return_value={'status': 'limit'}) as resume, \
+                self.feed():
+            state = differential.continue_differential(self.reader)
+        resume.assert_called_once()
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(state['status'], 'error')
+        self.assertIn('candidate_sha256', state['problems'][0]['differences'][0])
+
+    def test_unexecuted_side_is_a_harness_problem_not_a_counterexample(self):
+        self.rehost_terminal()
+        self.diff_harness()
+        report = self.rejected({'original': {'return': 1, 'instructions': 5},
+                                'candidate': {'return': 1, 'instructions': 0}},
+                               ['0x7720 candidate: side reports no real execution (instructions missing)'])
+        with patch('differential.workflow.build_candidate', return_value=self.built('b7')), \
+                patch('differential.workflow.verify_harness', return_value=report), \
+                patch('differential.workflow._latest_task', return_value=self.root / 'task'), \
+                patch('rehost.workflow.resume', return_value={'status': 'limit'}) as resume, \
+                self.feed():
+            state = differential.continue_differential(self.reader)
+        resume.assert_called_once()
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(state['problems'][0]['status'], 'not_executed')
+
+    def test_repeated_identical_mismatch_stalls_even_across_recovery_wait(self):
+        self.rehost_terminal()
+        self.diff_harness()
+        rows = [{'rva': '0x7720', 'match': False,
+                 'original': {'crash': 'pc_rva=0x7768', 'instructions': 8},
+                 'candidate': {'crash': 'pc_rva=0x1062c', 'instructions': 21}}]
+        with patch('differential.workflow.build_candidate', return_value=self.built('b8')), \
+                patch('differential.workflow.verify_harness', return_value=self.verification(rows)), \
+                self.feed():
+            first = differential.continue_differential(self.reader)
+            with patch('differential.workflow.recovery_snapshot', return_value=[{'status': 'queued'}]):
+                waiting = differential.continue_differential(self.reader)
+            second = differential.continue_differential(self.reader)
+        self.assertEqual(first['status'], 'mismatch')
+        self.assertEqual(waiting['status'], 'waiting_recovery')
+        self.assertEqual(waiting['mismatch_signature'], first['mismatch_signature'])
+        self.assertEqual(second['status'], 'stalled')
+        self.assertEqual(len(self.jobs), 1)
+
+    def test_build_failure_signature_survives_recovery_wait(self):
+        self.rehost_terminal()
+        failures = [{'module': 'text.c', 'error': 'boom', 'rvas': [0x7730],
+                     'excerpt': {'0x7730': ['text.c:9:3: error: boom']}}]
+        with patch('differential.workflow.build_candidate',
+                   return_value=self.built('b9', ok=False, failures=failures)), self.feed():
+            first = differential.continue_differential(self.reader)
+            with patch('differential.workflow.recovery_snapshot', return_value=[{'status': 'running'}]):
+                differential.continue_differential(self.reader)
+            second = differential.continue_differential(self.reader)
+        self.assertEqual(first['status'], 'build_failed')
+        self.assertEqual(second['status'], 'stalled')
+        self.assertEqual(len(self.jobs), 1)
+
     def test_wave_growth_reassociates_same_harness_with_bigger_cases(self):
         self.rehost_terminal()
         self.diff_harness()

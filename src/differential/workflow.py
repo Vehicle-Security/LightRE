@@ -7,6 +7,7 @@
 """
 
 import hashlib
+import importlib.util
 import json
 import shutil
 import time
@@ -28,6 +29,8 @@ WORKFLOW = WORKFLOWS / 'WORKFLOW.md'
 MAIN_CLASS = 'lightre.DifferHarness'
 REHOST_TERMINAL = ('observed', 'complete')
 EMPTY_SHA = hashlib.sha256(b'').hexdigest()
+# 跨轮保留的熔断依据：等待 Recovery 时不能丢。
+CARRIED = ('failure_signature', 'mismatch_signature', 'counterexample', 'recovery_task')
 
 
 def differential_directory(analysis):
@@ -165,6 +168,13 @@ def _failure_signature(failures):
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
+def _mismatch_signature(mismatches):
+    """比对反例签名（RVA+两侧观察）：修复后两侧行为原样不变，说明回流没有推进。"""
+    payload = sorted(json.dumps([row.get('rva'), row.get('original'), row.get('candidate')],
+                                sort_keys=True, default=str) for row in mismatches)
+    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+
+
 def _feed_recovery(reader, evidence_id, rvas, detail):
     """反例进函数 knowledge（随任意后续任务进 prompt），再提交定向重分析。
 
@@ -183,8 +193,23 @@ def _feed_recovery(reader, evidence_id, rvas, detail):
     return start_recovery(reader, rvas=sorted(rvas))
 
 
+def _checker():
+    """固定验收方 checker.py（标准库实现，不随包导入）：分类时按它重算语义。"""
+    spec = importlib.util.spec_from_file_location('lightre_differential_checker',
+                                                  WORKFLOWS / 'checker.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _classify(report):
-    """验证结果二分：harness 侧问题（走 rehost 修复轮次）或 candidate 反例（回流）。"""
+    """验证结果二分：harness 侧问题（走 rehost 修复轮次）或 candidate 反例（回流）。
+
+    harness 自报的 match 只是声明：自报一致但 checker 拒绝的运行，按 checker
+    的语义重算找出真正不一致的行；一侧没有真实执行属于 harness 侧问题；
+    其余拒绝原因（如 candidate 身份不符）也归 harness 侧，不能落进无人处理的 error。
+    """
+    checker = None
     problems, mismatches = [], []
     for item in report.get('runs') or []:
         observation = item.get('observation')
@@ -196,9 +221,29 @@ def _classify(report):
             problems.append({'case': item.get('case'), 'status': 'missing_environment',
                              'gaps': observation['missing_environment']})
             continue
-        for row in observation.get('differential') or []:
-            if row.get('match') is not True:
-                mismatches.append(row)
+        rows = [row for row in observation.get('differential') or [] if isinstance(row, dict)]
+        claimed = [row for row in rows if row.get('match') is not True]
+        if claimed:
+            mismatches.extend(claimed)
+            continue
+        if not item.get('differences'):
+            continue
+        checker = checker or _checker()
+        recomputed = []
+        for row in rows:
+            unexecuted = [*checker._executed(row.get('original')), *checker._executed(row.get('candidate'))]
+            if unexecuted:
+                problems.append({'case': item.get('case'), 'status': 'not_executed',
+                                 'rva': row.get('rva'), 'differences': unexecuted})
+                continue
+            differences = checker._semantic_differences(row.get('rva'), row.get('original'),
+                                                        row.get('candidate'))
+            if differences:
+                recomputed.append({**row, 'checker_differences': differences})
+        mismatches.extend(recomputed)
+        if not recomputed and not any(problem.get('case') == item.get('case') for problem in problems):
+            problems.append({'case': item.get('case'), 'status': item.get('status'),
+                             'differences': item['differences'][:5]})
     return problems, mismatches
 
 
@@ -218,12 +263,12 @@ def _matched(diff, state, verification):
                            'verification': str(verification)})
 
 
-def _feed_and_publish(diff, state, kind, evidence_id, rvas, payload, reader, detail):
+def _feed_and_publish(diff, state, kind, evidence_id, rvas, payload, reader, detail, **extra):
     path = _counterexample(diff, f'{evidence_id}.json', payload)
     task = _feed_recovery(reader, evidence_id, rvas, f'{detail}\n证据：{path}') if rvas else None
     return _publish(diff, {**state, 'status': kind,
                            'reason': detail, 'counterexample': str(path),
-                           'recovery_task': (task or {}).get('id')})
+                           'recovery_task': (task or {}).get('id'), **extra})
 
 
 def continue_differential(reader, *, functions=3, agent_rounds=2, timeout=1800,
@@ -242,8 +287,12 @@ def continue_differential(reader, *, functions=3, agent_rounds=2, timeout=1800,
                                'reason': f'业务 rehost 状态为 {gate.get("status")}，差分等待 observed/complete',
                                'rehost': {key: gate.get(key) for key in ('id', 'status', 'stopped_reason')}})
     if _recovery_busy(reader):
+        # 等待期间保留上一轮的熔断签名和反例，否则 Recovery 修完后同样的
+        # 失败会被当作新失败再次回流，熔断永远不触发。
+        previous = read_json(diff / 'differential.json') if (diff / 'differential.json').exists() else {}
         return _publish(diff, {'status': 'waiting_recovery',
-                               'reason': '反例已回流 Recovery，等待其空闲后重建 candidate 再比对'})
+                               'reason': '反例已回流 Recovery，等待其空闲后重建 candidate 再比对',
+                               **{key: previous[key] for key in CARRIED if key in previous}})
     _prepare(analysis, diff)
     # 先取上一轮状态再发布 preparing，否则失败签名会被覆盖、熔断失效。
     previous = read_json(diff / 'differential.json') if (diff / 'differential.json').exists() else {}
@@ -341,6 +390,12 @@ def continue_differential(reader, *, functions=3, agent_rounds=2, timeout=1800,
         problems, mismatches = _classify(report or {})
 
     if mismatches:
+        signature = _mismatch_signature(mismatches)
+        if signature == previous.get('mismatch_signature'):
+            return _publish(diff, {**state, 'status': 'stalled',
+                                   'reason': '连续两轮同样的比对反例，两侧行为未变；停止自动回流，'
+                                             '等待人工介入或新的反馈来源',
+                                   'counterexample': previous.get('counterexample')})
         rvas = sorted({int(row['rva'], 16) for row in mismatches
                        if isinstance(row.get('rva'), str) and row['rva'].startswith('0x')})
         evidence = identifier()
@@ -348,7 +403,8 @@ def continue_differential(reader, *, functions=3, agent_rounds=2, timeout=1800,
             diff, state, 'mismatch', f'diff-{evidence}', rvas,
             {'kind': 'mismatch', 'at': time.time(), 'rows': mismatches,
              'verification': str((report or {}).get('run') or '')},
-            reader, '差分比对不一致：同一输入下原始 SO 与 candidate 输出有别')
+            reader, '差分比对不一致：同一输入下原始 SO 与 candidate 输出有别',
+            mismatch_signature=signature)
     if report is not None and report.get('passed'):
         return _matched(diff, state, report.get('run') or '')
     return _publish(diff, {**state, 'status': 'error',

@@ -7,6 +7,7 @@
 """
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -63,6 +64,23 @@ def load_trace(directory, rva):
     return read_json(path)
 
 
+def _register_order(name):
+    """按 ARM64 编号排序（x0, x1, …, x10）：字典序会把 x10–x19 排到 x2 之后，
+    截断时挤掉 x3–x7 这些参数寄存器。通用寄存器在前，其余按名称。"""
+    match = re.fullmatch(r'([xw])(\d+)', str(name))
+    if match:
+        return (0, int(match[2]), match[1])
+    return (1, 0, str(name))
+
+
+def _registers(registers, limit=12):
+    names = sorted(registers, key=_register_order)
+    text = ', '.join(f'{name}={registers[name]}' for name in names[:limit])
+    if len(names) > limit:
+        text += f', … 共 {len(names)} 个'
+    return text
+
+
 def format_trace_for_prompt(trace):
     """把 trace 格式化成 prompt 友好的文本块。
 
@@ -75,12 +93,10 @@ def format_trace_for_prompt(trace):
     lines.append(f'### 执行 trace（RVA {rva}）')
     entry = trace.get('entry_registers', {})
     if entry:
-        regs = ', '.join(f'{k}={v}' for k, v in sorted(entry.items())[:12])
-        lines.append(f'入口寄存器：{regs}')
+        lines.append(f'入口寄存器：{_registers(entry)}')
     exit_regs = trace.get('exit_registers', {})
     if exit_regs:
-        regs = ', '.join(f'{k}={v}' for k, v in sorted(exit_regs.items())[:12])
-        lines.append(f'出口寄存器：{regs}')
+        lines.append(f'出口寄存器：{_registers(exit_regs)}')
     calls = trace.get('call_targets', [])
     if calls:
         lines.append('调用目标：')
